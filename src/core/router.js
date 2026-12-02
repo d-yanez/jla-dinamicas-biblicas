@@ -7,6 +7,10 @@
 export const GAMES = Object.freeze(["sopa", "palabras"]);
 export const ADMIN_SECTIONS = Object.freeze(["sopa", "palabras", "config"]);
 
+// One exact public route, so `#/juego/sopa` and every other classic shape keep parsing
+// as before. The screen behind it is a local board configurator: no room, no server.
+const SOPA_MULTIPLAYER_HASH = "#/juego/sopa/multijugador";
+
 const DEFAULT_ADMIN_SECTION = "sopa";
 
 export const GAME_LABELS = Object.freeze({
@@ -33,6 +37,9 @@ export function parseRoute(hash) {
 	const path = raw.replace(/^#/, "").split("?")[0];
 	const segments = path.split("/").filter((segment) => segment.length > 0);
 	if (segments.length === 0) return { name: "home", params: {} };
+	if (segments[0] === "juego" && segments.length === 3 && segments[1] === "sopa" && segments[2] === "multijugador") {
+		return { name: "sopaMultiplayer", params: {} };
+	}
 	if (segments[0] === "juego" && segments.length === 2 && GAMES.includes(segments[1])) {
 		return { name: "game", params: { game: segments[1] } };
 	}
@@ -46,6 +53,7 @@ export function parseRoute(hash) {
 /** Serializes a route back to its canonical hash. */
 export function toHash(route) {
 	if (!route || route.name === "home") return "#/";
+	if (route.name === "sopaMultiplayer") return SOPA_MULTIPLAYER_HASH;
 	if (route.name === "game") return `#/juego/${route.params?.game ?? GAMES[0]}`;
 	if (route.name === "admin") {
 		const section = route.params?.section ?? DEFAULT_ADMIN_SECTION;

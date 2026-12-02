@@ -55,6 +55,23 @@ test("isAdminRoute distingue administración del resto", () => {
 	assert.equal(isAdminRoute({ name: "game", params: { game: "sopa" } }), false);
 });
 
+test("la ruta exacta de configuración local de sopa no altera las rutas clásicas", () => {
+	// Preservation: one new exact route. GAMES, the two game routes and admin keep
+	// parsing and serializing exactly as before.
+	const multiplayer = { name: "sopaMultiplayer", params: {} };
+	assert.deepEqual(parseRoute("#/juego/sopa/multijugador"), multiplayer);
+	assert.deepEqual(parseRoute("#/juego/sopa/multijugador/"), multiplayer);
+	assert.deepEqual(parseRoute("#/juego/sopa/multijugador?desde=inicio"), multiplayer);
+	assert.equal(toHash(multiplayer), "#/juego/sopa/multijugador");
+	assert.deepEqual(parseRoute(toHash(multiplayer)), multiplayer);
+
+	assert.deepEqual(GAMES, ["sopa", "palabras"]);
+	assert.deepEqual(parseRoute("#/juego/sopa"), { name: "game", params: { game: "sopa" } });
+	assert.deepEqual(parseRoute("#/admin/config"), { name: "admin", params: { section: "config" } });
+	assert.deepEqual(parseRoute("#/juego/palabras/multijugador"), { name: "notFound", params: { raw: "#/juego/palabras/multijugador" } });
+	assert.equal(shouldLockOnNavigation({ name: "admin", params: {} }, multiplayer), true, "salir de admin bloquea igual que antes");
+});
+
 test("shouldLockOnNavigation cierra la sesión solo al salir de administración", () => {
 	const admin = { name: "admin", params: { section: "sopa" } };
 	const adminConfig = { name: "admin", params: { section: "config" } };

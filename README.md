@@ -40,14 +40,17 @@ Funciona igual publicado en una subruta porque:
 ## Verificar antes de usar
 
 ```bash
-# 188 pruebas unitarias de la lógica pura (Node 22+, sin dependencias)
+# 219 pruebas unitarias de la lógica pura (Node 22+, sin dependencias)
 node --test tests/*.test.mjs
 
 # 58 verificaciones funcionales en un navegador real (Playwright, opcional)
 node tests/browser-smoke.mjs
+
+# 14 verificaciones del configurador local de tableros (Playwright, opcional)
+JLA_BROWSER_CHANNEL=chrome node tests/sopa-live-browser.mjs
 ```
 
-El segundo comando es una herramienta de desarrollo: levanta su propio servidor estático, recorre el flujo completo de fase 1 y falla si la consola del navegador registra un error. Requiere Playwright instalado (`npm i -g playwright && playwright install chromium`); **la aplicación publicada no lo usa**. Si en la máquina ya hay un Chrome y preferís no descargar el navegador de Playwright, elegilo con `JLA_BROWSER_CHANNEL=chrome node tests/browser-smoke.mjs`.
+El segundo comando es una herramienta de desarrollo: levanta su propio servidor estático, recorre el flujo completo de fase 1 y falla si la consola del navegador registra un error. Requiere Playwright instalado (`npm i -g playwright && playwright install chromium`); **la aplicación publicada no lo usa**. Si en la máquina ya hay un Chrome y preferís no descargar el navegador de Playwright, elegilo con `JLA_BROWSER_CHANNEL=chrome node tests/browser-smoke.mjs`. El tercer comando hace lo mismo con la pantalla de configuración local, sin tocar la red. Las regresiones independientes de persistencia se ejecutan además con `node tests/sopa-live-independent-browser.mjs`; la recuperación después de un guardado rechazado se comprueba con `JLA_BROWSER_CHANNEL=chrome JLA_PROBE_FILTER='recovery after' node tests/sopa-live-recovery-browser.mjs`.
 
 Para validar el sitio ya publicado, apuntalo a la URL real:
 
@@ -66,6 +69,19 @@ Qué cubre la verificación de navegador: portada y tarjetas, `Jugar` sin activi
 - **Variantes previsualizables**: se generan tres cuadrículas por semilla, cada una se puede ver resuelta con colores y con la tabla de coordenadas del moderador, y solo una queda **aprobada**.
 - **La cuadrícula nunca se regenera**: se guarda como dato con su semilla. Jugar, imprimir, recargar o restaurar no pueden cambiarla. Si las palabras cambian, las variantes se descartan y la app lo avisa.
 - **Requisitos antes de publicar**: nombre, tema, instrucciones, duración entre 10 y 120 segundos, diez palabras válidas y sin repetir, y una variante aprobada que coincida con esas palabras. Los errores se listan uno por uno. Publicar reemplaza la actividad publicada de ese juego: puede quedar una sola, y la anterior pasa a borrador.
+
+## Configurador local de tableros (preparación multijugador)
+
+La portada de la sopa suma un acceso secundario, **Configurar tablero local**, en la ruta exacta `#/juego/sopa/multijugador`. Es una pantalla **preparatoria y local**: sirve para dejar listo el set de diez palabras y el tablero antes de encarar el multijugador. **No** crea salas, **no** conecta jugadores, **no** muestra códigos QR y **no** usa Firebase todavía.
+
+- **Diez palabras editables**: por defecto trae `FE, CRUZ, PODER, CRISTO, GRACIA, PECADO, JUSTICIA, EVANGELIO, SALVACIÓN, RECONCILIACIÓN` (las del mockup) y las diez se pueden reemplazar. Los acentos se guardan para mostrar y la cuadrícula ubica la forma sin tildes. Cada palabra acepta hasta 20 letras, tiene que ser una sola palabra de letras (sin números, espacios ni signos) y no puede repetirse una vez normalizada.
+- **Dificultad por direcciones**: **Fácil** ubica solo hacia la derecha (→) y hacia abajo (↓); **Medio** agrega las dos diagonales hacia abajo (↘ y ↙); **Difícil** habilita las ocho direcciones, incluidas las inversas. La pantalla muestra las flechas de cada nivel.
+- **Tres variantes y una aprobada**: cada generación produce **tres cuadrículas distintas** con las direcciones del nivel elegido. Se adopta el set solo si las tres salen bien: si una falla, no se cambia nada. Se previsualiza cualquiera con la misma cuadrícula del editor clásico, se puede ver la solución con sus coordenadas y se aprueba una.
+- **Se guarda el tablero exacto**: la variante aprobada se persiste entera (cuadrícula, ubicaciones y semilla) y **no se regenera** al recargar ni al volver a la pantalla. Cambiar una palabra o el nivel descarta las tres variantes y la aprobación, porque la cuadrícula vieja ya no corresponde.
+- **Persistencia separada y honesta**: usa la clave propia de `localStorage` `jla.v2.sopa.liveSetup`, versionada, y **no** escribe en la base de actividades (IndexedDB) ni en las preferencias `jla.prefs`. Si el navegador rechaza el guardado, las palabras y el tablero aprobado siguen a la vista, la pantalla avisa que no se guardó y la aprobación se muestra como **«Aprobado en esta pantalla»**, nunca como guardada: solo una escritura confirmada por el navegador habilita el texto de tablero guardado que sobrevive a la recarga. Al leer, valida tamaño 20×20, diez palabras válidas y sin repetir (antes de mirar la cuadrícula), que cada ubicación corresponda al identificador **y** a la forma normalizada de la palabra actual, la cobertura de las palabras, el nivel y la variante aprobada; lo que no verifique se descarta con un aviso y sin borrar los textos escritos por el usuario.
+- **La versión clásica sigue igual**: los dos `Jugar` de la portada, el editor y la publicación de la sopa no cambian.
+
+> Las letras de relleno pueden formar la misma palabra por casualidad. La vista de solución muestra la ubicación que la app colocó a propósito; una coincidencia accidental no es una segunda ubicación válida.
 
 ## El PIN: qué protege y qué no
 
@@ -126,7 +142,7 @@ node scripts/check-deployed.mjs
 
 Todo se guarda en **IndexedDB** (`jla-dinamicas`), con esquema versionado y migraciones incrementales.
 
-Las **preferencias de interfaz** (tamaño y contraste) son la excepción deliberada: van a `localStorage`, porque su escritura es síncrona. Con IndexedDB, cambiar el contraste y recargar enseguida perdía el cambio sin ningún error; con `localStorage`, el valor queda escrito antes de que la página pueda irse. Es el uso que la especificación permite para preferencias pequeñas.
+Las **preferencias de interfaz** (tamaño y contraste) y la **configuración local del tablero de sopa** (`jla.v2.sopa.liveSetup`) son las excepciones deliberadas: van a `localStorage`, porque su escritura es síncrona. Con IndexedDB, cambiar el contraste y recargar enseguida perdía el cambio sin ningún error; con `localStorage`, el valor queda escrito antes de que la página pueda irse. Son los usos que la especificación permite para preferencias y configuración pequeña; el tablero usa una clave propia y versionada para no mezclarse con las actividades ni con las preferencias.
 
 > Si se borran los datos del navegador, se usa una ventana privada o se cambia de dispositivo, la información se pierde. El respaldo manual en JSON llega en la fase 7.
 
@@ -150,6 +166,8 @@ src/
     letters.js                  alfabeto A-Z y normalización de palabras
     random.js                   PRNG determinista por semilla
     sopa.js                     motor 20×20: ubicar, verificar, variantes
+    sopa-live-setup.js          modelo del tablero local: palabras, niveles, tres variantes, aprobación
+    sopa-live-storage.js        clave propia jla.v2.sopa.liveSetup con lectura y escritura protegidas
     rounds.js                   motor de rondas: etapas, reloj, revisión, extra de 60 s
     audio-plan.js               qué suena ante cada evento y cuánta tensión
     anagram.js                  multiconjunto de letras y generación de anagramas
@@ -158,6 +176,7 @@ src/
   ui/                           DOM puro; sin acceso a almacenamiento
     dom.js  icons.js  fields.js  download.js  common.js  format.js
     home.js  game.js  gate.js  admin.js  security.js
+    sopa-live-setup.js          configurador local: palabras, dificultad, variantes y aprobación
     draft-session.js            autoguardado, lista, apertura y duplicado (compartido)
     activity-editor.js          campos comunes y verificación de requisitos (compartido)
     sopa-admin.js               sección de sopa: palabras y variantes
@@ -219,4 +238,5 @@ La especificación completa está en `JLA_Dinamicas_Biblicas_Roadmap_y_Prompt_Ma
 - La publicación existe en su forma mínima (una actividad por juego). Biblioteca con búsqueda, filtros, papelera y respaldo JSON: fase 7.
 - No hay impresión ni PDF: fase 6.
 - No hay service worker: la aplicación necesita conexión en la primera carga y en cada recarga mientras no exista la fase 9.
+- El configurador local de la sopa prepara el tablero, pero **no hay multijugador real**: no existen salas, autenticación de jugadores, códigos QR, sincronización ni Firebase. Esta pantalla solo deja listo el set de palabras y el tablero aprobado.
 - El PIN no resiste a alguien con acceso al navegador (ver arriba).

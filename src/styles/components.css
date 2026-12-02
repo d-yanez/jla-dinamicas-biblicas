@@ -1341,3 +1341,210 @@ html[data-mode="play"] {
 	text-transform: uppercase;
 	letter-spacing: 0.12em;
 }
+
+/* ------------------------------------------------- local sopa board configurator
+ * Only the layout that is new: the words list, variant strip, grid, badges, notices
+ * and buttons are the same components as the rest of the app. Everything here is
+ * scoped under .live-setup so no classic screen changes.
+ */
+
+.live-setup__head {
+	display: grid;
+	gap: var(--space-2);
+}
+
+.live-setup__eyebrow {
+	margin: 0;
+	font-size: 0.78rem;
+	font-weight: 700;
+	letter-spacing: 0.16em;
+	text-transform: uppercase;
+	color: var(--accent-ink);
+}
+
+.live-setup__title {
+	margin: 0;
+	font-family: var(--font-display);
+	font-size: clamp(1.5rem, 1.1rem + 1.8vw, 2.1rem);
+	color: var(--surface-brand);
+}
+
+.live-setup__lead {
+	margin: 0;
+	max-width: 46rem;
+	color: var(--on-surface-muted);
+}
+
+.live-setup .notice {
+	margin: 0;
+}
+
+.live-setup__messages {
+	display: grid;
+	gap: var(--space-1);
+}
+
+.live-setup__columns {
+	display: grid;
+	gap: var(--space-3);
+	grid-template-columns: minmax(0, 1fr);
+	align-items: start;
+}
+
+@media (min-width: 58rem) {
+	.live-setup__columns {
+		grid-template-columns: minmax(0, 24rem) minmax(0, 1fr);
+	}
+}
+
+.live-setup__words,
+.live-setup__variants {
+	display: grid;
+	/* minmax(0, …) keeps the 400-cell table scrolling inside its box instead of
+	 * widening the whole column on a narrow phone. */
+	grid-template-columns: minmax(0, 1fr);
+	gap: var(--space-2);
+	min-width: 0;
+}
+
+.live-setup__word-row {
+	grid-template-columns: 1.6rem minmax(0, 1fr);
+}
+
+.live-setup__word-row .word-row__normalized {
+	grid-column: 2;
+	font-size: 0.78rem;
+	letter-spacing: 0.04em;
+}
+
+.live-setup__word-row .live-setup__word-hint--error {
+	font-family: var(--font-body);
+	letter-spacing: 0;
+	color: var(--danger);
+}
+
+.live-setup__error-list {
+	margin: 0.2rem 0 0;
+	padding-left: 1.1rem;
+	color: var(--danger);
+	font-size: 0.85rem;
+}
+
+.live-setup__errors:empty {
+	display: none;
+}
+
+.live-setup__difficulty {
+	margin: 0;
+	min-width: 0;
+	padding: var(--space-2);
+	border: 1px solid var(--border);
+	border-radius: var(--radius-md);
+}
+
+.live-setup__levels {
+	display: grid;
+	gap: var(--space-1);
+	margin-top: var(--space-1);
+}
+
+.live-setup__level {
+	display: grid;
+	grid-template-columns: auto auto minmax(0, 1fr);
+	grid-template-areas:
+		"check name arrows"
+		"desc desc desc";
+	gap: 0.15rem 0.55rem;
+	align-items: center;
+	padding: 0.5rem 0.65rem;
+	border: 1.5px solid var(--border);
+	border-radius: var(--radius-sm);
+	cursor: pointer;
+}
+
+.live-setup__level:has(input:checked) {
+	border-color: var(--surface-brand);
+	box-shadow: inset 0 0 0 1px var(--surface-brand);
+}
+
+.live-setup__level:has(input:focus-visible) {
+	outline: 2px solid var(--focus);
+	outline-offset: 2px;
+}
+
+.live-setup__level-input {
+	grid-area: check;
+	width: 1.1rem;
+	height: 1.1rem;
+	margin: 0;
+	accent-color: var(--surface-brand);
+}
+
+.live-setup__level-name {
+	grid-area: name;
+	font-weight: 600;
+}
+
+.live-setup__level-arrows {
+	grid-area: arrows;
+	justify-self: start;
+	font-family: var(--font-mono);
+	font-size: 0.9rem;
+	letter-spacing: 0.12em;
+	color: var(--accent-ink);
+}
+
+.live-setup__level-desc {
+	grid-area: desc;
+	font-size: 0.8rem;
+	color: var(--on-surface-muted);
+}
+
+.live-setup__generate {
+	display: flex;
+	flex-wrap: wrap;
+	gap: var(--space-2);
+	align-items: center;
+}
+
+.live-setup__generate .field__hint {
+	margin: 0;
+	flex: 1 1 14rem;
+}
+
+.live-setup__status {
+	margin: 0;
+	font-size: 0.85rem;
+	color: var(--success);
+}
+
+.live-setup__status--error {
+	color: var(--danger);
+	font-weight: 600;
+}
+
+.live-setup__variant-actions {
+	flex-wrap: wrap;
+	gap: var(--space-2);
+	align-items: center;
+}
+
+.live-setup__empty {
+	margin: 0;
+}
+
+.live-setup__frozen {
+	margin: 0;
+	padding-left: var(--space-2);
+	border-left: 3px solid var(--accent);
+	font-size: 0.82rem;
+	color: var(--on-surface-muted);
+}
+
+.live-setup__caveat {
+	margin: 0;
+}
+
+.live-setup .form-actions {
+	flex-wrap: wrap;
+}

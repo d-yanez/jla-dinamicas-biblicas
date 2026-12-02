@@ -26,6 +26,7 @@ import {
 	recoveryFileName,
 } from "./core/recovery.js";
 import { parseRoute, shouldLockOnNavigation } from "./core/router.js";
+import { readStoredLiveSetup, writeStoredLiveSetup } from "./core/sopa-live-storage.js";
 import { renderAdmin } from "./ui/admin.js";
 import { renderEmptyState, renderError, renderFooter, renderGear, renderHeader } from "./ui/common.js";
 import { el } from "./ui/dom.js";
@@ -34,6 +35,7 @@ import { renderGame } from "./ui/game.js";
 import { renderPinSetup, renderPinUnlock } from "./ui/gate.js";
 import { renderHome } from "./ui/home.js";
 import { openChangePinDialog, openRecoveryDownloadDialog, startRecoveryImport } from "./ui/security.js";
+import { renderSopaLiveSetup } from "./ui/sopa-live-setup.js";
 
 const VERSION_PATH = "./version.json";
 const SECURITY_KEY = "security";
@@ -295,6 +297,25 @@ async function buildAdmin(route) {
 	});
 }
 
+/**
+ * The local board configurator. It is a separate branch on purpose: this preparatory
+ * screen must not fetch or depend on a published classic activity. The setup lives in
+ * its own versioned localStorage key, never in the classic database or preferences.
+ */
+function buildSopaLiveSetup() {
+	const loaded = readStoredLiveSetup();
+	return el(
+		"main",
+		{ class: "page", id: "contenido", tabindex: "-1" },
+		renderSopaLiveSetup({
+			initial: loaded.state,
+			warnings: loaded.warnings ?? [],
+			storageError: loaded.error ?? "",
+			onSave: (setup) => writeStoredLiveSetup(setup),
+		}),
+	);
+}
+
 async function buildMain(route) {
 	if (route.name === "home") {
 		const [sopa, palabras] = await Promise.all([
@@ -317,6 +338,7 @@ async function buildMain(route) {
 		);
 	}
 	if (route.name === "admin") return buildAdmin(route);
+	if (route.name === "sopaMultiplayer") return buildSopaLiveSetup();
 	return el(
 		"main",
 		{ class: "page", id: "contenido", tabindex: "-1" },

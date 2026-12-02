@@ -19,6 +19,16 @@ const GAME_CONTENT = {
 
 function renderGameCard(game, { published }) {
 	const content = GAME_CONTENT[game];
+	const actions = [
+		el("a", { class: "btn btn--primary", href: `#/juego/${game}` }, "Jugar"),
+		game === "sopa"
+			? el(
+					"a",
+					{ class: "btn btn--ghost btn--small", href: "#/juego/sopa/multijugador" },
+					"Configurar tablero local",
+				)
+			: null,
+	];
 	return el(
 		"article",
 		{ class: "game-card", "aria-labelledby": `card-${game}` },
@@ -31,11 +41,14 @@ function renderGameCard(game, { published }) {
 				: el("span", { class: "badge badge--muted" }, "Sin actividad publicada"),
 		),
 		el("p", { class: "game-card__desc" }, content.description),
-		el(
-			"div",
-			{ class: "game-card__actions" },
-			el("a", { class: "btn btn--primary", href: `#/juego/${game}` }, "Jugar"),
-		),
+		game === "sopa"
+			? el(
+					"p",
+					{ class: "field__hint" },
+					"Configuración local del tablero: no conecta jugadores, no crea una sala y todavía no usa Firebase.",
+				)
+			: null,
+		el("div", { class: "game-card__actions" }, ...actions),
 	);
 }
 
