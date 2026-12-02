@@ -1,0 +1,74 @@
+{
+	"kind": "jla.design.prototype",
+	"version": 1,
+	"name": "JLA Live · prototipo móvil del participante",
+	"title": "JLA Live · participante móvil",
+	"brief": "Prototipo local de selección táctil 20×20 con zoom y modos Mover/Seleccionar; sin conexión a una sala real.",
+	"artboards": [
+		{
+			"file": "01-participant.html",
+			"title": "Participante · tablero ampliable",
+			"tradeoff": "Conserva 20×20 y permite selección por extremos o arrastre; requiere desplazar el tablero en modo detalle.",
+			"width": 390,
+			"height": 844
+		}
+	],
+	"feature": "odd/tasks/jla-v2-spark-foundation.md",
+	"tasks": ["T2"],
+	"specs": ["S1", "S2", "S3", "S7", "S8", "S9", "S15"],
+	"entry": "01-participant.html",
+	"designSystem": {
+		"doc": "../system.md",
+		"board": "../system.html",
+		"source": "src/styles/tokens.css"
+	},
+	"viewport": {
+		"width": 390,
+		"height": 844
+	},
+	"minViewport": {
+		"width": 360,
+		"height": 640
+	},
+	"selfContained": true,
+	"externalResources": [],
+	"runtimeDependencies": [],
+	"board": {
+		"size": 20,
+		"words": 10,
+		"seed": "jla-movil-2026",
+		"generator": "src/core/sopa.js generateVariant",
+		"directions": 8,
+		"zoomLevels": [1, 1.6, 2.2]
+	},
+	"interactions": [
+		"arrastre con Pointer Events y captura",
+		"toque de primera y última letra",
+		"sentido directo e inverso",
+		"modo Seleccionar y modo Mover",
+		"zoom Ajustar / Detalle 1,6x / 2,2x",
+		"confirmar y limpiar",
+		"foco móvil de teclado con un solo tab stop",
+		"pointercancel cancela la selección",
+		"validación forzada correcta/incorrecta marcada como simulación"
+	],
+	"accessibility": {
+		"gridRole": "grid",
+		"singleTabStop": true,
+		"liveRegion": "polite",
+		"reducedMotion": true,
+		"spanishUI": true
+	},
+	"evidence": {
+		"test": "tests/live-mobile/browser.mjs",
+		"command": "node tests/live-mobile/browser.mjs",
+		"browserChannelDefault": "chrome",
+		"screenshots": ".screenshots",
+		"readme": "README.md"
+	},
+	"limits": [
+		"prototipo local: sin sala, backend, Firebase, reconexión ni seguridad de producción",
+		"capturas y pruebas en navegador: no son un dispositivo iOS/Android real",
+		"la versión clásica (ESM nativo) no se modifica"
+	]
+}

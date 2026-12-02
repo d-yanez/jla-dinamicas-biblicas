@@ -1,0 +1,733 @@
+<!doctype html>
+<html lang="es">
+	<head>
+		<meta charset="utf-8" />
+		<meta name="viewport" content="width=device-width, initial-scale=1" />
+		<title>Sistema visual JLA · tablero de referencia 1440</title>
+		<style>
+			/* Valores copiados de src/styles/tokens.css (fuente de verdad). No hay paleta nueva. */
+			:root {
+				color-scheme: light;
+				--jla-green: #173b31;
+				--jla-green-deep: #102a23;
+				--jla-green-soft: #1f4a3e;
+				--jla-cream: #f8f5ec;
+				--jla-cream-raised: #fffdf6;
+				--jla-gold: #e8c988;
+				--jla-gold-deep: #c9a257;
+				--jla-gold-ink: #7b5e1f;
+				--surface: var(--jla-cream);
+				--surface-raised: var(--jla-cream-raised);
+				--surface-brand: var(--jla-green);
+				--surface-brand-soft: var(--jla-green-soft);
+				--on-surface: #1b2a26;
+				--on-surface-muted: #4e5f59;
+				--on-brand: var(--jla-cream);
+				--on-brand-muted: #c7d6cf;
+				--accent: var(--jla-gold);
+				--accent-ink: var(--jla-gold-ink);
+				--border: rgba(23, 59, 49, 0.16);
+				--border-strong: rgba(23, 59, 49, 0.42);
+				--focus: #7b5e1f;
+				--danger: #8c2f1f;
+				--danger-surface: #fbe9e4;
+				--success: #1f5e45;
+				--radius-sm: 0.45rem;
+				--radius-md: 0.9rem;
+				--radius-lg: 1.4rem;
+				--shadow-card: 0 1.4rem 2.8rem -1.8rem rgba(16, 42, 35, 0.55);
+				--shadow-raised: 0 0.5rem 1.1rem -0.6rem rgba(16, 42, 35, 0.45);
+				--space-1: 0.4rem;
+				--space-2: 0.7rem;
+				--space-3: 1rem;
+				--space-4: 1.5rem;
+				--space-5: 2.25rem;
+				--space-6: 3.5rem;
+				--font-body: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+				--font-display: Georgia, "Iowan Old Style", "Times New Roman", serif;
+				--font-mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+				--tap-size: 2.75rem;
+			}
+
+			*,
+			*::before,
+			*::after {
+				box-sizing: border-box;
+			}
+
+			body {
+				margin: 0;
+				padding: var(--space-4) 0;
+				font-family: var(--font-body);
+				font-size: 16px;
+				line-height: 1.6;
+				color: var(--on-surface);
+				background: var(--surface);
+				background-image:
+					radial-gradient(120% 70% at 50% -20%, rgba(23, 59, 49, 0.14), transparent 70%),
+					radial-gradient(90% 60% at 100% 110%, rgba(232, 201, 136, 0.22), transparent 65%);
+			}
+
+			/* El tablero de diseño mide 1440 px por contrato; en pantallas menores se
+			   desplaza horizontalmente. Es un artefacto de documentación, no la app. */
+			.sg-board {
+				width: 1440px;
+				margin: 0 auto;
+				padding: 2rem;
+				background: var(--surface);
+				border: 1px solid var(--border);
+				border-radius: var(--radius-lg);
+				box-shadow: var(--shadow-card);
+			}
+
+			.sg-top {
+				display: flex;
+				align-items: flex-end;
+				justify-content: space-between;
+				gap: var(--space-4);
+				padding-bottom: var(--space-3);
+				border-bottom: 2px solid var(--border-strong);
+			}
+
+			.sg-top h1 {
+				margin: 0;
+				font-family: var(--font-display);
+				font-size: 2.6rem;
+				line-height: 1.1;
+			}
+
+			.sg-top p {
+				margin: 0.3rem 0 0;
+				color: var(--on-surface-muted);
+			}
+
+			.sg-tag {
+				display: inline-flex;
+				gap: 0.4rem;
+				padding: 0.25rem 0.7rem;
+				font-size: 0.8rem;
+				font-weight: 650;
+				color: var(--accent-ink);
+				background: rgba(232, 201, 136, 0.28);
+				border: 1px solid rgba(201, 162, 87, 0.55);
+				border-radius: 999px;
+				white-space: nowrap;
+			}
+
+			.sg-grid {
+				display: grid;
+				grid-template-columns: repeat(3, minmax(0, 1fr));
+				gap: var(--space-4);
+				margin-top: var(--space-4);
+			}
+
+			.sg-panel {
+				min-width: 0;
+				padding: var(--space-3);
+				background: var(--surface-raised);
+				border: 1px solid var(--border);
+				border-radius: var(--radius-md);
+				box-shadow: var(--shadow-raised);
+			}
+
+			.sg-panel--wide {
+				grid-column: span 2;
+			}
+
+			.sg-panel h2 {
+				margin: 0 0 var(--space-2);
+				font-family: var(--font-display);
+				font-size: 1.25rem;
+			}
+
+			.sg-hint {
+				margin: 0 0 var(--space-2);
+				font-size: 0.82rem;
+				color: var(--on-surface-muted);
+			}
+
+			.sg-swatches {
+				display: grid;
+				grid-template-columns: repeat(2, minmax(0, 1fr));
+				gap: 0.5rem;
+			}
+
+			.sg-swatch {
+				display: flex;
+				align-items: center;
+				gap: 0.55rem;
+				padding: 0.4rem;
+				border: 1px solid var(--border);
+				border-radius: var(--radius-sm);
+			}
+
+			.sg-swatch__chip {
+				width: 2.4rem;
+				height: 2.4rem;
+				flex: 0 0 auto;
+				border: 1px solid var(--border-strong);
+				border-radius: var(--radius-sm);
+			}
+
+			.sg-swatch code,
+			.sg-code {
+				font-family: var(--font-mono);
+				font-size: 0.74rem;
+			}
+
+			.sg-type-row {
+				display: grid;
+				grid-template-columns: 8rem minmax(0, 1fr);
+				gap: var(--space-2);
+				align-items: baseline;
+				padding: 0.45rem 0;
+				border-bottom: 1px solid var(--border);
+			}
+
+			.sg-type-row:last-child {
+				border-bottom: 0;
+			}
+
+			.sg-type-row span {
+				font-family: var(--font-mono);
+				font-size: 0.72rem;
+				color: var(--on-surface-muted);
+			}
+
+			.sg-display {
+				font-family: var(--font-display);
+				font-weight: 600;
+				line-height: 1.15;
+			}
+
+			.sg-space {
+				display: flex;
+				align-items: center;
+				gap: var(--space-2);
+				margin-bottom: 0.35rem;
+				font-family: var(--font-mono);
+				font-size: 0.72rem;
+			}
+
+			.sg-space b {
+				display: block;
+				height: 0.6rem;
+				background: var(--jla-green);
+				border-radius: 999px;
+			}
+
+			.sg-radius-row,
+			.sg-state-row {
+				display: flex;
+				flex-wrap: wrap;
+				gap: 0.75rem;
+				align-items: flex-end;
+			}
+
+			.sg-radius {
+				width: 5rem;
+				height: 3.2rem;
+				display: flex;
+				align-items: center;
+				justify-content: center;
+				font-family: var(--font-mono);
+				font-size: 0.7rem;
+				color: var(--on-brand);
+				background: var(--surface-brand);
+			}
+
+			.sg-shadow {
+				width: 7rem;
+				padding: 0.5rem;
+				font-family: var(--font-mono);
+				font-size: 0.68rem;
+				text-align: center;
+				background: var(--surface-raised);
+				border-radius: var(--radius-md);
+			}
+
+			.sg-btn {
+				display: inline-flex;
+				align-items: center;
+				justify-content: center;
+				min-height: var(--tap-size);
+				padding: 0.55rem 1.15rem;
+				font-family: inherit;
+				font-size: 1rem;
+				font-weight: 600;
+				color: var(--on-surface);
+				background: var(--surface-raised);
+				border: 1.5px solid var(--border-strong);
+				border-radius: 999px;
+			}
+
+			.sg-btn--primary {
+				color: var(--on-brand);
+				background: var(--surface-brand);
+				border-color: var(--surface-brand);
+			}
+
+			.sg-btn--ghost {
+				background: transparent;
+			}
+
+			.sg-btn--danger {
+				color: var(--danger);
+				background: transparent;
+				border-color: var(--danger);
+			}
+
+			.sg-badge {
+				display: inline-flex;
+				padding: 0.15rem 0.6rem;
+				font-size: 0.78rem;
+				font-weight: 650;
+				color: var(--on-surface-muted);
+				background: rgba(23, 59, 49, 0.07);
+				border: 1px solid var(--border);
+				border-radius: 999px;
+			}
+
+			.sg-badge--gold {
+				color: var(--accent-ink);
+				background: rgba(232, 201, 136, 0.28);
+				border-color: rgba(201, 162, 87, 0.55);
+			}
+
+			.sg-notice {
+				padding: 0.7rem 0.9rem;
+				font-size: 0.86rem;
+				border-left: 4px solid var(--jla-green);
+				border-radius: var(--radius-sm);
+				background: rgba(23, 59, 49, 0.06);
+			}
+
+			.sg-notice--warn {
+				border-left-color: var(--danger);
+				background: var(--danger-surface);
+				color: var(--danger);
+			}
+
+			.sg-segmented {
+				display: inline-flex;
+				gap: 0.25rem;
+				padding: 0.25rem;
+				background: rgba(23, 59, 49, 0.08);
+				border-radius: 999px;
+			}
+
+			.sg-segmented span {
+				padding: 0.35rem 0.8rem;
+				font-size: 0.85rem;
+				font-weight: 600;
+				border-radius: 999px;
+			}
+
+			.sg-segmented .is-active {
+				color: var(--on-brand);
+				background: var(--surface-brand);
+			}
+
+			.sg-cells {
+				display: grid;
+				grid-template-columns: repeat(6, 2rem);
+				gap: 1px;
+				width: max-content;
+				padding: 0.3rem;
+				background: var(--border);
+				border-radius: var(--radius-sm);
+			}
+
+			.sg-cells span {
+				display: flex;
+				align-items: center;
+				justify-content: center;
+				width: 2rem;
+				height: 2rem;
+				font-family: var(--font-mono);
+				font-size: 0.8rem;
+				background: var(--surface-raised);
+			}
+
+			.sg-cells .is-selected {
+				color: #241a06;
+				background: var(--jla-gold);
+			}
+
+			.sg-cells .is-anchor {
+				box-shadow: inset 0 0 0 2px var(--jla-green-deep);
+			}
+
+			.sg-cells .is-found {
+				color: #ffffff;
+				background: var(--success);
+			}
+
+			.sg-mobile-strip {
+				display: flex;
+				flex-wrap: wrap;
+				gap: var(--space-4);
+				align-items: flex-start;
+			}
+
+			.sg-phone {
+				width: 390px;
+				padding: 0.75rem;
+				background: var(--surface);
+				border: 1px solid var(--border-strong);
+				border-radius: 1.6rem;
+			}
+
+			.sg-phone--small {
+				width: 360px;
+			}
+
+			.sg-phone__screen {
+				padding: 0.75rem;
+				background: var(--surface-raised);
+				border-radius: var(--radius-md);
+				box-shadow: var(--shadow-raised);
+			}
+
+			.sg-phone h3 {
+				margin: 0;
+				font-family: var(--font-display);
+				font-size: 1.1rem;
+			}
+
+			.sg-phone p {
+				margin: 0.2rem 0 0.6rem;
+				font-size: 0.78rem;
+				color: var(--on-surface-muted);
+			}
+
+			.sg-tools {
+				display: flex;
+				flex-wrap: wrap;
+				gap: 0.4rem;
+				margin-bottom: 0.5rem;
+			}
+
+			.sg-tool {
+				min-height: 2.4rem;
+				padding: 0.3rem 0.7rem;
+				font-size: 0.8rem;
+				font-weight: 600;
+				color: var(--on-surface);
+				background: var(--surface-raised);
+				border: 1px solid var(--border-strong);
+				border-radius: 999px;
+			}
+
+			.sg-tool.is-active {
+				color: var(--on-brand);
+				background: var(--surface-brand);
+				border-color: var(--surface-brand);
+			}
+
+			.sg-phone__board {
+				display: grid;
+				grid-template-columns: repeat(20, 1fr);
+				gap: 1px;
+				padding: 3px;
+				background: var(--border);
+				border-radius: var(--radius-sm);
+			}
+
+			.sg-phone__board span {
+				aspect-ratio: 1;
+				display: flex;
+				align-items: center;
+				justify-content: center;
+				font-family: var(--font-mono);
+				font-size: 0.5rem;
+				font-weight: 600;
+				background: var(--surface-raised);
+			}
+
+			.sg-phone__board .is-selected {
+				color: #241a06;
+				background: var(--jla-gold);
+			}
+
+			.sg-phone__board .is-found {
+				color: #ffffff;
+				background: var(--success);
+			}
+
+			.sg-focus {
+				display: inline-flex;
+				padding: 0.3rem 0.6rem;
+				font-family: var(--font-mono);
+				font-size: 0.75rem;
+				background: var(--surface-raised);
+				border: 1px solid var(--border);
+				border-radius: var(--radius-sm);
+				outline: 3px solid var(--focus);
+				outline-offset: 2px;
+			}
+
+			.sg-contrast {
+				margin-top: var(--space-4);
+				padding: var(--space-3);
+				color: var(--on-brand);
+				background: var(--surface-brand);
+				border-radius: var(--radius-md);
+			}
+
+			.sg-contrast h2 {
+				margin: 0 0 0.4rem;
+				font-family: var(--font-display);
+				font-size: 1.2rem;
+			}
+
+			.sg-contrast p {
+				margin: 0;
+				max-width: 75ch;
+				font-size: 0.85rem;
+				color: var(--on-brand-muted);
+			}
+
+			.sg-contrast .sg-gold {
+				color: var(--accent);
+			}
+
+			.sg-foot {
+				margin-top: var(--space-4);
+				padding-top: var(--space-2);
+				font-size: 0.78rem;
+				color: var(--on-surface-muted);
+				border-top: 1px solid var(--border);
+			}
+
+			@media (prefers-reduced-motion: reduce) {
+				*,
+				*::before,
+				*::after {
+					animation-duration: 0s !important;
+					transition-duration: 0s !important;
+				}
+			}
+		</style>
+	</head>
+	<body>
+		<main class="sg-board" aria-label="Tablero del sistema visual JLA de 1440 píxeles">
+			<header class="sg-top">
+				<div>
+					<h1>Sistema visual JLA</h1>
+					<p>Tablero de referencia · 1440 px · valores sincronizados de <code class="sg-code">src/styles/tokens.css</code></p>
+				</div>
+				<p class="sg-tag">Prototipo local · sin sala real</p>
+			</header>
+
+			<div class="sg-grid">
+				<section class="sg-panel" aria-labelledby="sg-identidad">
+					<h2 id="sg-identidad">Identidad real</h2>
+					<p class="sg-hint">Los tres colores fijados por la especificación. Nada inventado.</p>
+					<div class="sg-swatches">
+						<div class="sg-swatch">
+							<span class="sg-swatch__chip" style="background: #173b31"></span>
+							<span><code>--jla-green</code><br /><code>#173b31</code></span>
+						</div>
+						<div class="sg-swatch">
+							<span class="sg-swatch__chip" style="background: #f8f5ec"></span>
+							<span><code>--jla-cream</code><br /><code>#f8f5ec</code></span>
+						</div>
+						<div class="sg-swatch">
+							<span class="sg-swatch__chip" style="background: #e8c988"></span>
+							<span><code>--jla-gold</code><br /><code>#e8c988</code></span>
+						</div>
+						<div class="sg-swatch">
+							<span class="sg-swatch__chip" style="background: #102a23"></span>
+							<span><code>--jla-green-deep</code><br /><code>#102a23</code></span>
+						</div>
+					</div>
+					<h2 style="margin-top: 1rem">Semánticos</h2>
+					<div class="sg-swatches">
+						<div class="sg-swatch">
+							<span class="sg-swatch__chip" style="background: #1b2a26"></span>
+							<span><code>--on-surface</code><br /><code>#1b2a26</code> · 13.70:1</span>
+						</div>
+						<div class="sg-swatch">
+							<span class="sg-swatch__chip" style="background: #4e5f59"></span>
+							<span><code>--on-surface-muted</code><br /><code>#4e5f59</code> · 6.20:1</span>
+						</div>
+						<div class="sg-swatch">
+							<span class="sg-swatch__chip" style="background: #7b5e1f"></span>
+							<span><code>--focus</code><br /><code>#7b5e1f</code> · 5.56:1</span>
+						</div>
+						<div class="sg-swatch">
+							<span class="sg-swatch__chip" style="background: #8c2f1f"></span>
+							<span><code>--danger</code><br /><code>#8c2f1f</code> · 7.03:1</span>
+						</div>
+						<div class="sg-swatch">
+							<span class="sg-swatch__chip" style="background: #1f5e45"></span>
+							<span><code>--success</code><br /><code>#1f5e45</code> · 7.65:1</span>
+						</div>
+						<div class="sg-swatch">
+							<span class="sg-swatch__chip" style="background: #fbe9e4"></span>
+							<span><code>--danger-surface</code><br /><code>#fbe9e4</code></span>
+						</div>
+					</div>
+				</section>
+
+				<section class="sg-panel sg-panel--wide" aria-labelledby="sg-tipo">
+					<h2 id="sg-tipo">Tipografía</h2>
+					<p class="sg-hint">Georgia para títulos, pila del sistema para texto, monoespaciada para letras y datos.</p>
+					<div class="sg-type-row">
+						<span>display / h1</span>
+						<span class="sg-display" style="font-size: 2.6rem">El Desafío de la Cruz</span>
+					</div>
+					<div class="sg-type-row">
+						<span>display / h2</span>
+						<span class="sg-display" style="font-size: 1.8rem">Palabras por encontrar</span>
+					</div>
+					<div class="sg-type-row">
+						<span>body / 1rem</span>
+						<span>Arrastrá el dedo sobre las letras o tocá la primera y la última. La selección se anuncia sin reloj.</span>
+					</div>
+					<div class="sg-type-row">
+						<span>muted / 0.85rem</span>
+						<span style="color: var(--on-surface-muted)">Prototipo local · sin sala real · validación solo en este navegador.</span>
+					</div>
+					<div class="sg-type-row">
+						<span>mono / cuadrícula</span>
+						<span class="sg-code" style="font-size: 0.95rem">B W G R A C I A O J O · 20 × 20</span>
+					</div>
+				</section>
+
+				<section class="sg-panel" aria-labelledby="sg-espacio">
+					<h2 id="sg-espacio">Espaciado</h2>
+					<div class="sg-space"><b style="width: var(--space-1)"></b>space-1 · 0.4rem</div>
+					<div class="sg-space"><b style="width: var(--space-2)"></b>space-2 · 0.7rem</div>
+					<div class="sg-space"><b style="width: var(--space-3)"></b>space-3 · 1rem</div>
+					<div class="sg-space"><b style="width: var(--space-4)"></b>space-4 · 1.5rem</div>
+					<div class="sg-space"><b style="width: var(--space-5)"></b>space-5 · 2.25rem</div>
+					<div class="sg-space"><b style="width: var(--space-6)"></b>space-6 · 3.5rem</div>
+					<h2 style="margin-top: 1rem">Radios</h2>
+					<div class="sg-radius-row">
+						<span class="sg-radius" style="border-radius: var(--radius-sm)">sm</span>
+						<span class="sg-radius" style="border-radius: var(--radius-md)">md</span>
+						<span class="sg-radius" style="border-radius: var(--radius-lg)">lg</span>
+					</div>
+					<h2 style="margin-top: 1rem">Sombras</h2>
+					<div class="sg-radius-row">
+						<span class="sg-shadow" style="box-shadow: var(--shadow-raised)">raised</span>
+						<span class="sg-shadow" style="box-shadow: var(--shadow-card)">card</span>
+					</div>
+				</section>
+
+				<section class="sg-panel sg-panel--wide" aria-labelledby="sg-componentes">
+					<h2 id="sg-componentes">Componentes</h2>
+					<div class="sg-radius-row" style="margin-bottom: 0.9rem">
+						<button class="sg-btn sg-btn--primary" type="button">Confirmar selección</button>
+						<button class="sg-btn" type="button">Limpiar</button>
+						<button class="sg-btn sg-btn--ghost" type="button">Mover</button>
+						<button class="sg-btn sg-btn--danger" type="button">Eliminar</button>
+						<span class="sg-badge">20 × 20</span>
+						<span class="sg-badge sg-badge--gold">Encontrada (demo)</span>
+					</div>
+					<div class="sg-segmented" style="margin-bottom: 0.9rem" aria-label="Ejemplo de control segmentado">
+						<span class="is-active">Seleccionar</span>
+						<span>Mover</span>
+						<span>Ajustar</span>
+						<span>Detalle 1,6×</span>
+					</div>
+					<div class="sg-notice" style="margin-bottom: 0.6rem">
+						La validación y el puntaje real viven en un backend autorizado; acá solo se muestra la interacción.
+					</div>
+					<div class="sg-notice sg-notice--warn">
+						Rechazo simulado: no hay servidor ni puntaje oficial en este prototipo.
+					</div>
+					<h2 style="margin-top: 1rem">Estados de celda y foco</h2>
+					<div class="sg-state-row">
+						<div class="sg-cells" aria-label="Ejemplo de cuadrícula con estados">
+							<span>B</span><span>W</span><span>G</span><span>R</span><span>A</span><span>C</span>
+							<span>D</span><span>R</span><span>E</span><span>D</span><span>O</span><span>P</span>
+							<span class="is-selected is-anchor">P</span><span class="is-selected">O</span><span class="is-selected">D</span><span class="is-selected">E</span><span class="is-selected">R</span><span>C</span>
+							<span>X</span><span>O</span><span class="is-found">J</span><span class="is-found">U</span><span class="is-found">S</span><span class="is-found">T</span>
+						</div>
+						<div>
+							<p class="sg-hint" style="margin-bottom: 0.4rem">Selección: dorado + tinta oscura · ancla con anillo verde.</p>
+							<p class="sg-hint" style="margin-bottom: 0.4rem">Confirmada: verde éxito + blanco.</p>
+							<span class="sg-focus">Foco visible 3 px</span>
+						</div>
+					</div>
+				</section>
+
+				<section class="sg-panel sg-panel--wide" aria-labelledby="sg-movil">
+					<h2 id="sg-movil">Prototipo móvil · 390 px y 360 px</h2>
+					<p class="sg-hint">
+						La cuadrícula de 20 × 20 se adapta con zoom y un modo Mover explícito. El gesto de selección se bloquea solo dentro del tablero.
+						El tablero y sus controles van antes de la lista completa de palabras y del aviso de simulación.
+					</p>
+					<div class="sg-mobile-strip">
+						<div class="sg-phone">
+							<div class="sg-phone__screen">
+								<h3>El Desafío de la Cruz</h3>
+								<p>Prototipo local · sin sala real · 390 × 844</p>
+								<div class="sg-tools">
+									<span class="sg-tool is-active">Seleccionar</span>
+									<span class="sg-tool">Mover</span>
+									<span class="sg-tool">Ajustar</span>
+									<span class="sg-tool is-active">Detalle 1,6×</span>
+								</div>
+								<div class="sg-phone__board" aria-hidden="true">
+									<span>B</span><span>W</span><span>G</span><span class="is-selected">R</span><span class="is-selected">A</span><span class="is-selected">C</span><span class="is-selected">I</span><span class="is-selected">A</span><span>O</span><span>J</span><span>O</span><span>O</span><span>N</span><span>H</span><span>K</span><span>R</span><span>A</span><span>Z</span><span>E</span><span>A</span>
+									<span>D</span><span class="is-found">P</span><span class="is-found">O</span><span class="is-found">D</span><span class="is-found">E</span><span class="is-found">R</span><span>B</span><span>P</span><span>G</span><span>Y</span><span>L</span><span>C</span><span>O</span><span>M</span><span>Y</span><span>C</span><span>Z</span><span>U</span><span>R</span><span>C</span>
+									<span>C</span><span>A</span><span>R</span><span>F</span><span>D</span><span>S</span><span>W</span><span>H</span><span>C</span><span>E</span><span>H</span><span>N</span><span>I</span><span>F</span><span>C</span><span>T</span><span>A</span><span>U</span><span>J</span><span>T</span>
+									<span>F</span><span>J</span><span>P</span><span>C</span><span>P</span><span>D</span><span>K</span><span>P</span><span>P</span><span>Z</span><span>P</span><span>F</span><span>C</span><span>G</span><span>A</span><span>D</span><span>R</span><span>I</span><span>B</span><span>J</span>
+									<span>S</span><span>T</span><span>G</span><span>J</span><span>A</span><span>B</span><span>P</span><span>T</span><span>C</span><span>R</span><span>M</span><span>B</span><span>A</span><span>Y</span><span>Y</span><span>W</span><span>E</span><span>L</span><span>X</span><span>J</span>
+									<span>K</span><span>H</span><span>M</span><span>S</span><span>L</span><span>G</span><span>K</span><span>J</span><span>A</span><span>P</span><span>W</span><span>T</span><span>I</span><span>P</span><span>T</span><span>E</span><span>E</span><span>A</span><span>G</span><span>M</span>
+									<span>X</span><span>O</span><span>A</span><span>U</span><span>S</span><span>Q</span><span>M</span><span>E</span><span>X</span><span>R</span><span>E</span><span>R</span><span>L</span><span>J</span><span>C</span><span>R</span><span>C</span><span>T</span><span>N</span><span>J</span>
+									<span>E</span><span>D</span><span>I</span><span>N</span><span>R</span><span>J</span><span>R</span><span>W</span><span>Z</span><span>V</span><span>Z</span><span>L</span><span>I</span><span>M</span><span>H</span><span>Q</span><span>M</span><span>N</span><span>Z</span><span>G</span>
+									<span>B</span><span>A</span><span>Z</span><span>O</span><span>J</span><span>O</span><span>U</span><span>G</span><span>Y</span><span>G</span><span>L</span><span>V</span><span>C</span><span>U</span><span>O</span><span>U</span><span>G</span><span>V</span><span>U</span><span>A</span>
+									<span>D</span><span>C</span><span>C</span><span>I</span><span>X</span><span>G</span><span>I</span><span>S</span><span>B</span><span>W</span><span>Q</span><span>Y</span><span>N</span><span>E</span><span>S</span><span>L</span><span>Y</span><span>P</span><span>W</span><span>Y</span>
+									<span>V</span><span>E</span><span>G</span><span>C</span><span>U</span><span>Z</span><span>A</span><span>F</span><span>T</span><span>J</span><span>W</span><span>N</span><span>O</span><span>V</span><span>O</span><span>U</span><span>Q</span><span>B</span><span>E</span><span>H</span>
+									<span>B</span><span>P</span><span>M</span><span>A</span><span>Y</span><span>U</span><span>A</span><span>Q</span><span>N</span><span>I</span><span>V</span><span>I</span><span>C</span><span>A</span><span>T</span><span>S</span><span>D</span><span>R</span><span>Z</span><span>N</span>
+									<span>Z</span><span>I</span><span>J</span><span>V</span><span>R</span><span>Z</span><span>H</span><span>N</span><span>U</span><span>S</span><span>C</span><span>Y</span><span>E</span><span>N</span><span>H</span><span>H</span><span>F</span><span>F</span><span>H</span><span>L</span>
+									<span>C</span><span>F</span><span>S</span><span>L</span><span>Y</span><span>V</span><span>O</span><span>F</span><span>S</span><span>L</span><span>X</span><span>I</span><span>R</span><span>G</span><span>H</span><span>A</span><span>E</span><span>U</span><span>I</span><span>E</span>
+									<span>M</span><span>Q</span><span>W</span><span>A</span><span>G</span><span>I</span><span>B</span><span>Y</span><span>F</span><span>L</span><span>G</span><span>T</span><span>A</span><span>E</span><span>M</span><span>H</span><span>T</span><span>O</span><span>R</span><span>I</span>
+									<span>F</span><span>Q</span><span>U</span><span>S</span><span>C</span><span>P</span><span>F</span><span>D</span><span>T</span><span>I</span><span>C</span><span>L</span><span>G</span><span>L</span><span>E</span><span>J</span><span>E</span><span>T</span><span>F</span><span>L</span>
+									<span>N</span><span>J</span><span>C</span><span>F</span><span>B</span><span>K</span><span>B</span><span>Q</span><span>S</span><span>Z</span><span>S</span><span>A</span><span>B</span><span>I</span><span>F</span><span>Y</span><span>Z</span><span>S</span><span>S</span><span>J</span>
+									<span>R</span><span>J</span><span>K</span><span>Y</span><span>V</span><span>D</span><span>L</span><span>Y</span><span>A</span><span>T</span><span>H</span><span>D</span><span>Q</span><span>O</span><span>I</span><span>E</span><span>S</span><span>I</span><span>V</span><span>W</span>
+									<span>X</span><span>I</span><span>K</span><span>C</span><span>X</span><span>K</span><span>Q</span><span>E</span><span>B</span><span>G</span><span>F</span><span>P</span><span>F</span><span>L</span><span>T</span><span>F</span><span>M</span><span>R</span><span>B</span><span>R</span>
+									<span>Q</span><span>G</span><span>J</span><span>N</span><span>W</span><span>F</span><span>X</span><span>A</span><span>R</span><span>X</span><span>Y</span><span>U</span><span>K</span><span>U</span><span>H</span><span>F</span><span>J</span><span>C</span><span>L</span><span>X</span>
+								</div>
+							</div>
+						</div>
+						<div class="sg-phone sg-phone--small">
+							<div class="sg-phone__screen">
+								<h3>El Desafío de la Cruz</h3>
+								<p>Prototipo local · sin sala real · 360 × 844</p>
+								<div class="sg-tools">
+									<span class="sg-tool is-active">Seleccionar</span>
+									<span class="sg-tool">Mover</span>
+									<span class="sg-tool">Ajustar</span>
+									<span class="sg-tool">Detalle 1,6×</span>
+								</div>
+								<p class="sg-hint" style="margin: 0">
+									Los controles envuelven en dos líneas, el tablero conserva 20 × 20 y el zoom queda a un toque.
+								</p>
+							</div>
+						</div>
+					</div>
+				</section>
+			</div>
+
+			<section class="sg-contrast" aria-labelledby="sg-alto">
+				<h2 id="sg-alto">Contraste alto: mismo sistema, más separación</h2>
+				<p>
+					<code class="sg-code">data-contrast="alto"</code> cambia superficies a blanco, marca a
+					<code class="sg-code">#0b241d</code> y foco a <code class="sg-code">#0b57d0</code>. El acento
+					<span class="sg-gold">#ffd98a</span> mantiene la identidad dorada. Nunca reemplaza el tema JLA por defecto.
+				</p>
+			</section>
+
+			<p class="sg-foot">
+				Sincronizado de <code class="sg-code">src/styles/tokens.css</code> · contrastes WCAG 2.1 medidos ·
+				este tablero no carga fuentes, imágenes ni scripts externos. La versión clásica no se modifica.
+			</p>
+		</main>
+	</body>
+</html>
