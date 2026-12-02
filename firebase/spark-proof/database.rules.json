@@ -1,0 +1,49 @@
+{
+  "rules": {
+    ".read": false,
+    ".write": false,
+    "public": {
+      "config": {
+        "$roundId": {
+          ".read": true,
+          ".write": "auth != null && root.child('private/admin/uids').child(auth.uid).val() === true",
+          ".validate": "newData.hasChildren(['roundId','schema','originalDurationMs','opensAt','closesAt','paused']) && newData.child('roundId').val() === $roundId && newData.child('schema').val() === 'jla.round.v2' && newData.child('originalDurationMs').isNumber() && newData.child('originalDurationMs').val() % 1 === 0 && newData.child('originalDurationMs').val() >= 1 && newData.child('originalDurationMs').val() <= 86400000 && newData.child('opensAt').isNumber() && newData.child('opensAt').val() % 1 === 0 && newData.child('closesAt').isNumber() && newData.child('closesAt').val() % 1 === 0 && newData.child('closesAt').val() > newData.child('opensAt').val() && newData.child('paused').isBoolean()"
+        }
+      }
+    },
+    "private": {
+      ".read": "auth != null && root.child('private/admin/uids').child(auth.uid).val() === true",
+      ".write": false
+    },
+    "receipts": {
+      "$roundId": {
+        ".read": "auth != null && (root.child('private/admin/uids').child(auth.uid).val() === true || root.child('private/roles/projectors').child(auth.uid).val() === true)",
+        "$uid": {
+          ".read": "auth != null && (auth.uid === $uid || root.child('private/admin/uids').child(auth.uid).val() === true || root.child('private/roles/projectors').child(auth.uid).val() === true)",
+          ".validate": "newData.hasChildren(['uid','roundId','answerKey','receivedAt','segmentEndsAt','originalDurationMs','schema']) && newData.child('uid').val() === auth.uid && newData.child('roundId').val() === $roundId && newData.child('schema').val() === 'jla.receipt.v2' && newData.child('answerKey').val().matches(/^r([0-9]|1[0-9])c([0-9]|1[0-9])-r([0-9]|1[0-9])c([0-9]|1[0-9])$/) && root.child('private/solutions').child($roundId).child(newData.child('answerKey').val()).exists() && newData.child('receivedAt').val() === now && newData.child('receivedAt').val() < newData.child('segmentEndsAt').val() && newData.child('segmentEndsAt').val() === root.child('public/config').child($roundId).child('closesAt').val() && newData.child('originalDurationMs').val() === root.child('public/config').child($roundId).child('originalDurationMs').val()",
+          "uid": {
+            ".write": "auth != null && auth.uid === $uid && !data.exists() && newData.exists() && root.child('public/config').child($roundId).child('opensAt').isNumber() && now >= root.child('public/config').child($roundId).child('opensAt').val() && now < root.child('public/config').child($roundId).child('closesAt').val() && root.child('public/config').child($roundId).child('paused').val() === false && newData.val() === auth.uid"
+          },
+          "roundId": {
+            ".write": "auth != null && auth.uid === $uid && !data.exists() && newData.exists() && root.child('public/config').child($roundId).child('opensAt').isNumber() && now >= root.child('public/config').child($roundId).child('opensAt').val() && now < root.child('public/config').child($roundId).child('closesAt').val() && root.child('public/config').child($roundId).child('paused').val() === false && newData.val() === $roundId"
+          },
+          "schema": {
+            ".write": "auth != null && auth.uid === $uid && !data.exists() && newData.exists() && root.child('public/config').child($roundId).child('opensAt').isNumber() && now >= root.child('public/config').child($roundId).child('opensAt').val() && now < root.child('public/config').child($roundId).child('closesAt').val() && root.child('public/config').child($roundId).child('paused').val() === false && newData.val() === 'jla.receipt.v2'"
+          },
+          "answerKey": {
+            ".write": "auth != null && auth.uid === $uid && !data.exists() && newData.exists() && root.child('public/config').child($roundId).child('opensAt').isNumber() && now >= root.child('public/config').child($roundId).child('opensAt').val() && now < root.child('public/config').child($roundId).child('closesAt').val() && root.child('public/config').child($roundId).child('paused').val() === false && newData.val().matches(/^r([0-9]|1[0-9])c([0-9]|1[0-9])-r([0-9]|1[0-9])c([0-9]|1[0-9])$/) && root.child('private/solutions').child($roundId).child(newData.val()).exists()"
+          },
+          "receivedAt": {
+            ".write": "auth != null && auth.uid === $uid && !data.exists() && newData.exists() && root.child('public/config').child($roundId).child('opensAt').isNumber() && now >= root.child('public/config').child($roundId).child('opensAt').val() && now < root.child('public/config').child($roundId).child('closesAt').val() && root.child('public/config').child($roundId).child('paused').val() === false && newData.val() === now"
+          },
+          "segmentEndsAt": {
+            ".write": "auth != null && auth.uid === $uid && !data.exists() && newData.exists() && root.child('public/config').child($roundId).child('opensAt').isNumber() && now >= root.child('public/config').child($roundId).child('opensAt').val() && now < root.child('public/config').child($roundId).child('closesAt').val() && root.child('public/config').child($roundId).child('paused').val() === false && newData.val() === root.child('public/config').child($roundId).child('closesAt').val()"
+          },
+          "originalDurationMs": {
+            ".write": "auth != null && auth.uid === $uid && !data.exists() && newData.exists() && root.child('public/config').child($roundId).child('opensAt').isNumber() && now >= root.child('public/config').child($roundId).child('opensAt').val() && now < root.child('public/config').child($roundId).child('closesAt').val() && root.child('public/config').child($roundId).child('paused').val() === false && newData.val() === root.child('public/config').child($roundId).child('originalDurationMs').val()"
+          }
+        }
+      }
+    }
+  }
+}

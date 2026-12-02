@@ -1,0 +1,5 @@
+# Emulator logs and local tooling are not part of the proof.
+database-debug.log
+firebase-debug.log
+ui-debug.log
+node_modules/
