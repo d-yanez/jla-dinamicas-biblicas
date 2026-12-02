@@ -85,15 +85,30 @@ La portada de la sopa suma un acceso secundario, **Configurar tablero local**, e
 
 ### Preparación de Firebase (todavía sin conexión multijugador)
 
-El proyecto independiente de Google Cloud `jla-dinamicas-biblicas` fue creado y se verificó con **facturación deshabilitada**. Esto **no** significa que Firebase, Authentication o Realtime Database estén configurados: la incorporación de Firebase quedó detenida por un `401 UNAUTHENTICATED` de Firebase CLI.
+El proyecto independiente `jla-dinamicas-biblicas` ya tiene **Firebase habilitado**, la app web **JLA Live** registrada y facturación verificada como **deshabilitada** (Spark). El primer intento de incorporación falló con `401 UNAUTHENTICATED`; después de renovar la sesión de Firebase CLI se completó correctamente. No se vinculó ninguna cuenta de facturación ni se desplegó el frontend en Firebase Hosting: el sitio sigue en GitHub Pages.
 
-Para renovar el acceso local, desde la raíz del repositorio y con las herramientas de prueba instaladas:
+La app web tiene el ID `1:782246546380:web:f3ea59bb8563683f63ab69`. Este identificador es público y no es una credencial administrativa. Realtime Database y Authentication todavía no están configurados ni conectados al juego.
 
-```bash
-firebase/spark-proof/node_modules/.bin/firebase login --reauth
+Para crear la primera base de forma verificablemente cerrada:
+
+1. Abrí [Realtime Database del proyecto JLA](https://console.firebase.google.com/project/jla-dinamicas-biblicas/database) con la cuenta autorizada.
+2. Elegí **Crear base de datos** en **Realtime Database**, no en Cloud Firestore.
+3. Para esta propuesta, elegí **Estados Unidos / `us-central1` (Iowa)**; la ubicación de una instancia no se puede cambiar después.
+4. Seleccioná **Iniciar en modo bloqueado**, nunca modo de prueba.
+5. Completá la creación y comprobá que las reglas publicadas sean las siguientes:
+
+```json
+{
+  "rules": {
+    ".read": false,
+    ".write": false
+  }
+}
 ```
 
-Elegí en el navegador la cuenta autorizada para JLA; no copies tokens ni contraseñas. Después se debe completar la incorporación de Firebase sin vincular facturación, registrar la app web y crear la primera Realtime Database en **modo bloqueado**, nunca en modo de prueba. Las reglas del experimento `firebase/spark-proof/` no son reglas listas para producción y no se despliegan automáticamente. El configurador de tableros funciona sin completar estos pasos.
+Si aparece un pedido de vincular facturación o pasar a Blaze, cancelá ese paso: no está autorizado. No copies tokens, contraseñas ni claves privadas. Después de crear la base se debe verificar su URL real y obtener nuevamente la configuración pública del SDK; no se adivina la URL a partir del ID del proyecto.
+
+La CLI también documenta `firebase init database` para crear la primera instancia, pero en esta etapa no se verificaron las reglas iniciales de ese flujo; por eso se usa la selección explícita de modo bloqueado en la consola. Las reglas del experimento `firebase/spark-proof/` no son reglas listas para producción y no se despliegan automáticamente. El configurador local funciona sin completar estos pasos.
 
 ## El PIN: qué protege y qué no
 
