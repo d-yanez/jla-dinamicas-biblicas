@@ -1,0 +1,20 @@
+{
+  "name": "jla-spark-proof",
+  "private": true,
+  "version": "0.0.0",
+  "description": "Isolated local Realtime Database rules and scoring feasibility proof for the JLA V2 Spark plan",
+  "type": "module",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "test": "firebase emulators:exec --only auth,database --project demo-jla-spark-proof \"node --test tests/*.test.mjs\"",
+    "test:unit": "node --test tests/canonical.test.mjs tests/score.test.mjs",
+    "emulators": "firebase emulators:start --only auth,database --project demo-jla-spark-proof"
+  },
+  "devDependencies": {
+    "@firebase/rules-unit-testing": "5.0.2",
+    "firebase": "12.19.0",
+    "firebase-tools": "14.27.0"
+  }
+}
