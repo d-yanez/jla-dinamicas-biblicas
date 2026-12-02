@@ -83,6 +83,18 @@ La portada de la sopa suma un acceso secundario, **Configurar tablero local**, e
 
 > Las letras de relleno pueden formar la misma palabra por casualidad. La vista de solución muestra la ubicación que la app colocó a propósito; una coincidencia accidental no es una segunda ubicación válida.
 
+### Preparación de Firebase (todavía sin conexión multijugador)
+
+El proyecto independiente de Google Cloud `jla-dinamicas-biblicas` fue creado y se verificó con **facturación deshabilitada**. Esto **no** significa que Firebase, Authentication o Realtime Database estén configurados: la incorporación de Firebase quedó detenida por un `401 UNAUTHENTICATED` de Firebase CLI.
+
+Para renovar el acceso local, desde la raíz del repositorio y con las herramientas de prueba instaladas:
+
+```bash
+firebase/spark-proof/node_modules/.bin/firebase login --reauth
+```
+
+Elegí en el navegador la cuenta autorizada para JLA; no copies tokens ni contraseñas. Después se debe completar la incorporación de Firebase sin vincular facturación, registrar la app web y crear la primera Realtime Database en **modo bloqueado**, nunca en modo de prueba. Las reglas del experimento `firebase/spark-proof/` no son reglas listas para producción y no se despliegan automáticamente. El configurador de tableros funciona sin completar estos pasos.
+
 ## El PIN: qué protege y qué no
 
 El PIN de cuatro dígitos evita que alguien que toma el dispositivo entre al panel por accidente. **No es seguridad criptográfica**: cualquiera con acceso al navegador puede leer IndexedDB con las herramientas de desarrollo. Aun así el PIN nunca se guarda en claro: se almacena con PBKDF2-SHA256 (210 000 iteraciones y sal propia por registro).
