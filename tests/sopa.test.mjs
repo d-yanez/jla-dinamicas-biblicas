@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { test } from "node:test";
 
 import { normalizeWord } from "../src/core/letters.js";
@@ -176,6 +177,49 @@ test("un normalized vacío no invalida una palabra que tiene texto", () => {
 	const result = generateVariant({ words, seed: "vacio" });
 	assert.equal(result.ok, true, result.ok ? "" : result.error);
 	assert.equal(result.variant.placements.length, 10);
+});
+
+// Golden value observed on the base commit (be0d0a31) before the optional
+// directions option existed: the classic call must keep producing this exact grid.
+const CLASSIC_FASE_2_DIGEST = "25768bed4b932f98f6bbff2750e3c0828f2c82e3c0d77b7b5374d420c38ff6bf";
+
+function variantDigest(variant) {
+	return createHash("sha256")
+		.update(`${variant.attempt}|${variant.grid}|${JSON.stringify(variant.placements)}`)
+		.digest("hex");
+}
+
+test("sin la opción de direcciones la cuadrícula clásica no cambia", () => {
+	// Preservation: the shared generator gained an optional direction whitelist, so the
+	// default call must keep its exact RNG draws, grid and placements.
+	const variant = generateVariant({ words: wordsOf(EXAMPLE_WORDS), seed: "fase-2" });
+	assert.equal(variant.ok, true, variant.ok ? "" : variant.error);
+	assert.equal(variantDigest(variant.variant), CLASSIC_FASE_2_DIGEST);
+});
+
+test("una lista opcional de direcciones limita cada ubicación al conjunto pedido", () => {
+	const rightDown = generateVariant({ words: wordsOf(EXAMPLE_WORDS), seed: "dos-direcciones", directions: ["right", "down"] });
+	assert.equal(rightDown.ok, true, rightDown.ok ? "" : rightDown.error);
+	assert.deepEqual(verifyVariant(rightDown.variant), { ok: true, errors: [] });
+	for (const placement of rightDown.variant.placements) {
+		assert.ok(["right", "down"].includes(placement.direction), `dirección fuera del conjunto: ${placement.direction}`);
+	}
+	const classic = generateVariant({ words: wordsOf(EXAMPLE_WORDS), seed: "dos-direcciones" });
+	assert.notEqual(classic.variant.grid, rightDown.variant.grid, "restringir las direcciones debe cambiar el resultado");
+});
+
+test("una lista de direcciones vacía o desconocida se rechaza", () => {
+	const empty = generateVariant({ words: wordsOf(EXAMPLE_WORDS), seed: "x", directions: [] });
+	assert.equal(empty.ok, false);
+	assert.equal(typeof empty.error, "string");
+
+	const unknown = generateVariant({ words: wordsOf(EXAMPLE_WORDS), seed: "x", directions: ["right", "sideways"] });
+	assert.equal(unknown.ok, false);
+	assert.equal(typeof unknown.error, "string");
+
+	const notAList = generateVariant({ words: wordsOf(EXAMPLE_WORDS), seed: "x", directions: "right" });
+	assert.equal(notAList.ok, false);
+	assert.equal(typeof notAList.error, "string");
 });
 
 test("el ejemplo de fase 2 se genera con su semilla fija", () => {

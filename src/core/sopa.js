@@ -95,11 +95,11 @@ function fitsAt(board, cells, letters) {
 	return newCells;
 }
 
-function placeWord(board, size, word, prng) {
+function placeWord(board, size, word, prng, directions) {
 	const letters = word.normalized;
 	if (letters.length > size) return undefined;
 	for (let attempt = 0; attempt < PLACEMENT_ATTEMPTS; attempt += 1) {
-		const direction = DIRECTIONS[prng.int(DIRECTIONS.length)];
+		const direction = directions[prng.int(directions.length)];
 		const start = { row: prng.int(size), col: prng.int(size) };
 		const cells = pathCells({ size, start, directionId: direction.id, length: letters.length });
 		if (!cells) continue;
@@ -120,14 +120,39 @@ function placeWord(board, size, word, prng) {
 }
 
 /**
+ * Resolves the optional direction whitelist. `undefined` keeps the classic behaviour:
+ * all eight directions in their declared order, so the RNG draws are unchanged.
+ * Anything explicitly supplied must be a non-empty list of known direction ids.
+ */
+function resolveDirections(directions) {
+	if (directions === undefined) return DIRECTIONS;
+	if (!Array.isArray(directions) || directions.length === 0) return undefined;
+	const resolved = [];
+	for (const id of directions) {
+		const direction = DIRECTION_BY_ID.get(id);
+		if (!direction) return undefined;
+		resolved.push(direction);
+	}
+	return resolved;
+}
+
+/**
  * Builds a verified variant, or explains why it could not. Words are placed longest
  * first (a stable sort, so the same input order always produces the same layout) and
  * each unsuccessful grid is retried with a seed derived from the attempt number.
+ *
+ * `directions` is optional: a whitelist of direction ids (for example a difficulty
+ * level that only allows right and down). Omitting it keeps the classic eight-way
+ * generation byte for byte.
  */
-export function generateVariant({ words, seed, size = SOPA_SIZE }) {
+export function generateVariant({ words, seed, size = SOPA_SIZE, directions }) {
 	const prepared = prepareWords(words);
 	if (!prepared.ok) return prepared;
 	if (!Number.isInteger(size) || size < 2) return { ok: false, error: "El tamaño de la cuadrícula no es válido." };
+	const placementDirections = resolveDirections(directions);
+	if (!placementDirections) {
+		return { ok: false, error: "Las direcciones elegidas no son válidas: usá al menos una de las ocho direcciones conocidas." };
+	}
 	const requestedSeed =
 		typeof seed === "string" && seed.trim().length > 0 ? seed.trim() : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
 
@@ -138,7 +163,7 @@ export function generateVariant({ words, seed, size = SOPA_SIZE }) {
 		const placements = [];
 		let placedAll = true;
 		for (const word of ordered) {
-			const placement = placeWord(board, size, word, prng);
+			const placement = placeWord(board, size, word, prng, placementDirections);
 			if (!placement) {
 				placedAll = false;
 				break;
