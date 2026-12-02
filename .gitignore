@@ -10,3 +10,7 @@ node_modules/
 # Local-only artifacts: a Pi model-profile export and the smoke test scratch file
 deepseek-only-lite.profile.json
 tests/.foreign-recovery.json
+
+# Firebase CLI logs are local diagnostics and may contain authentication metadata
+firebase-debug.log
+firebase-debug.*.log
