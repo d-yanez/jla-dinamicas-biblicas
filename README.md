@@ -245,6 +245,184 @@ docs/capturas/                  capturas usadas en este README
 - Foco visible siempre, enlace «Saltar al contenido», `aria-current` en la navegación del panel, errores con `role="alert"`, diálogos nativos con `Esc` y foco atrapado.
 - Respeto de `prefers-reduced-motion`.
 
+## Lobby multijugador local (fase en vivo, sólo emulador)
+
+El núcleo de salas del modo en vivo ya existe: crear sala, código de seis dígitos, ingreso de
+hasta 30 jugadores, presencia, espectador de sólo lectura, candado, expulsión y cierre. Corre
+**únicamente** contra los emuladores locales: no hay rondas, puntajes, despliegue ni Firebase
+real en esta fase. La versión clásica sigue igual, sin build y sin descargar nada.
+
+### Probar la sala en el mismo equipo
+
+1. Iniciá los emuladores con `node scripts/test-live-lobby.mjs --start` y, en otra terminal,
+   autorizá **sólo al administrador demo local** con `node scripts/seed-live-lobby-emulators.mjs`.
+   Ninguno modifica el proyecto real. Iniciá además un servidor estático sobre el repositorio,
+   por ejemplo `python3 -m http.server 8080 --bind 127.0.0.1`.
+2. Abrí `http://127.0.0.1:8080/#/juego/sopa/multijugador`, prepará diez palabras, generá tres
+   variantes y aprobá una. Pulsá **Continuar: crear sala de prueba**, después **Entrar como
+   administrador de prueba** y finalmente **Crear sala con el tablero aprobado**. La sala usa
+   exactamente ese tablero; la cuenta demo debe estar autorizada.
+3. Copiá el enlace o QR de seis dígitos y abrilo en otro perfil/navegador **del mismo equipo**.
+   Elegí alias y avatar. El administrador ve el roster y puede bloquear nuevos ingresos, expulsar
+   o cerrar; el jugador conserva su lugar tras recargar. **Abrir pantalla pública** abre la vista
+   de solo lectura en otra sesión. El proyector no usa el PIN clásico ni muestra soluciones.
+4. El QR contiene `127.0.0.1`: **no sirve desde un teléfono físico distinto**. Lo comprobado es
+   un navegador con viewport móvil en este equipo. No uses estas rutas como evento real.
+
+Las rutas requieren `?modo=emulador` y loopback; sin ese modo o en un host público fallan
+cerradas. La pantalla clásica y el configurador no cargan el SDK hasta iniciar una acción Live.
+Las reglas reales siguen deny-all. El test integral reproducible (emuladores exclusivos,
+Playwright y Chrome instalados) es `node tests/live-lobby-ui-browser.mjs` dentro de
+`firebase emulators:exec --only auth,database --project demo-jla-live-lobby` desde
+`firebase/live/`; comprueba las tres vistas, QR, ingreso, presencia, recarga, expulsión y cierre.
+La validación de seguridad independiente sigue pendiente: estos resultados locales **no**
+autorizan publicar reglas ni conectar participantes físicos.
+
+### Cómo se ejecuta
+
+```bash
+# 1) Bundles locales del SDK (Firebase App/Auth/Database y QR). Requiere las dependencias
+#    exactas ya fijadas en devDependencies; no usa CDN ni instala nada.
+node scripts/build-live-sdk.mjs          # genera src/vendor/jla-live-*.js + manifiesto
+node scripts/build-live-sdk.mjs --check  # falla si los bundles quedaron desactualizados
+
+# 2) Sólo emuladores, si querés sembrar el administrador a mano
+node scripts/test-live-lobby.mjs --start
+
+# 3) Suite del lobby contra los emuladores (auth 9299, database 9200, hub 9400)
+node scripts/test-live-lobby.mjs                       # corre y sale con el código de la suite
+node scripts/test-live-lobby.mjs --dry-run             # imprime el comando exacto, no ejecuta
+node scripts/test-live-lobby.mjs --test-timeout 60000  # límite por prueba (vencer = FALLAR)
+
+# 4) Habilitar un administrador en el emulador (bypass del dueño, nunca la nube)
+node scripts/seed-live-lobby-emulators.mjs            # firma el host demo y lo habilita
+node scripts/seed-live-lobby-emulators.mjs --print    # sólo muestra el UID
+```
+
+El runner exige el proyecto **exacto** `demo-jla-live-lobby` y los puertos loopback fijos. Si un
+puerto está ocupado se detiene y lo informa: no mata procesos ni reasigna puertos. La suite corre
+de a **un archivo** (`--test-concurrency=1`) porque los cinco archivos comparten namespace y cada
+uno limpia la base antes de cada prueba; en paralelo se pisarían entre sí. Cada prueba tiene un
+límite finito: al vencer falla, nunca se salta ni se convierte en éxito.
+
+### Cierre de las pruebas en Node (limitación conocida del SDK)
+
+En Node, `initializeAuth` programa un temporizador interno de refresco de token (`ProactiveRefresh`)
+que **sobrevive a `deleteApp`**: el proceso de pruebas termina las aserciones y se queda esperando
+ese temporizador (medido: 6 s de espera con sólo `deleteApp`, salida natural en 190 ms cuando la
+sesión efímera se cierra antes). Por eso el arnés de pruebas —sólo el arnés— cierra cada sesión
+efímera del proyecto demo con la API pública `signOut` antes de borrar la app, y limita ese cierre
+con un vencimiento propio; nunca toca sesiones ajenas ni el proyecto real. Si ese cierre falla,
+se intenta borrar la app igualmente y se propaga el error: no se convierte en éxito silencioso.
+`dispose()` del cliente
+no cierra sesión y la identidad persistida (administrador, jugador, espectador) no se modifica.
+
+Esto no es un arreglo del SDK ni del producto. La recarga, la navegación fuera de la sala y la
+reconexión del transporte se comprueban además en el navegador del piloto local. No se afirma
+compatibilidad con dispositivos físicos ni autorización de seguridad para producción.
+
+### Prueba mínima de identidad en navegador
+
+`tests/live-lobby/browser-probe.mjs` usa el SDK local y un navegador real instalado para
+comparar la identidad anónima antes y después de recargar el mismo origen/contexto, sin
+cerrar sesión ni limpiar el almacenamiento. No implementa pantallas ni valida dispositivos físicos.
+Ejecutala con los otros emuladores apagados:
+
+```bash
+cd firebase/live
+../spark-proof/node_modules/.bin/firebase emulators:exec --only auth,database \
+  --project demo-jla-live-lobby "node ../../tests/live-lobby/browser-probe.mjs"
+```
+
+Requiere Playwright ya instalado y Chrome (`JLA_BROWSER_CHANNEL=chrome`, predeterminado).
+`--check` valida el entorno demo/loopback sin abrir navegador ni importar Firebase;
+`--help` explica el uso. Un resultado fallido conserva código de salida distinto de cero.
+El servidor HTTP temporal y el navegador se cierran al terminar, incluso ante fallas.
+
+### Contrato para la pantalla (T2)
+
+El contexto predeterminado usa un nombre de app estable por proyecto y rol, para recuperar
+la identidad anónima al recargar. Clientes simultáneos del mismo contexto comparten una
+instancia: `dispose()` libera su propietario y desconecta/borra la app sólo al liberar el
+último, sin cerrar la sesión persistida. `instanceKey` permite representar explícitamente
+otro dispositivo/contexto (las fixtures de Node usan claves separadas).
+Un miembro existente puede reingresar a una sala bloqueada sin cambiar alias ni butaca;
+`resumeMembership(client, roomId)` también valida cierre, vencimiento y expulsión y registra
+la presencia. Ninguno de los dos habilita jugadores nuevos en una sala bloqueada.
+
+`src/live/lobby/index.js` es el único punto de entrada. Los módulos de datos son puros; el SDK real
+se carga con `import()` dinámico sólo al crear el cliente.
+
+| Operación | Uso |
+|---|---|
+| `createLiveClient({ mode:'emulator', hostname, projectId, role })` | crea el cliente. Roles: `admin` (persistencia de sesión), `player` (persistencia local), `viewer` (sólo memoria) |
+| `signInHost()` / `signInPlayer()` / `signInViewer()` | sesión del emulador: Google demo, anónimo, anónimo en memoria |
+| `createRoom({ setup, title })` | publica la variante **aprobada** (20×20, diez palabras) y devuelve `{ roomId, code, meta }` |
+| `recordCodeAttempt()` / `lookupCode(code)` | intento aceptado con reloj del servidor y búsqueda del código exacto |
+| `joinRoom({ code, alias, avatar })` | butaca + membresía atómicas, con reintento acotado de butaca |
+| `joinViewer({ code })` | espectador sin butaca |
+| `registerPresence(roomId)` | `onDisconnect` antes de estar online; devuelve `{ connectionId, clear() }` |
+| `setLocked(roomId, bool)` / `kick(roomId, uid)` / `close(roomId)` | administración: expulsión = ban + butaca liberada + membresía borrada, todo junto |
+| `subscribeLobby(roomId, cb)` / `subscribeOwnMember` / `subscribePresence` | devuelven `unsubscribe`. Tres listeners acotados, nunca sobre la raíz |
+| `dispose()` | cierra listeners y la app del SDK |
+| `buildJoinUrl`, `createJoinQrDataUrl`, `readQrFromImageData` | enlace y QR locales (el QR es opcional y se descarga aparte) |
+
+### Modelo de datos (todo bajo hojas exactas)
+
+`allowlist/<uid>` · `codeAttempts/<uid>` · `roomCodes/<code>` · `rooms/<roomId>/{meta,board,seats,members,viewers,presence,bans}`.
+Las reglas (`firebase/live/database.rules.json`) son la autoridad: sin `.write` en contenedores, sin
+campos inventados, con reciprocidad entre butaca y membresía (cada una exige el valor de la otra en
+la misma escritura) y con el `createdAt`/`joinedAt` del servidor.
+
+### Límites de esta fase (declarados, no resueltos)
+
+- La expulsión banea **ese UID en esa sala**. Un UID anónimo nuevo no queda cubierto: no hay
+  anti-evasión por identidad (se resolverá con el proveedor real y reglas de sesión).
+- La puerta del código es **por UID** (2 s entre intentos, 20 s de validez): reduce la adivinación,
+  no es anti-abuso global contra muchas identidades ni reemplaza App Check.
+- Una butaca por UID **por sala**; el aislamiento entre salas es de datos (un jugador de una sala no
+  lee ni escribe otra), no una regla de "una sola sala activa por persona".
+- No hay rondas, puntajes, temporizador ni respuestas: el estado de la sala sólo distingue `LOBBY`
+  y `GAME_CANCELLED`.
+- El proveedor Google real y el bootstrap del UID real son un paso humano posterior: acá se prueba
+  con la credencial falsa del emulador. No se probó OAuth real ni Safari/hardware.
+- Sin despliegue: producción falla cerrada; no se leen credenciales, configuración real ni logs de
+  autenticación.
+
+### Diagnóstico del ciclo de vida (sólo emulador)
+
+Herramienta de **diagnóstico**, no una prueba de seguridad ni una función aprobada: mide qué handle
+queda *referenced* después de la limpieza (`goOffline` + `deleteApp`) y a qué pila de creación
+pertenece. No arregla nada y no cambia reglas, cliente ni ayudantes.
+
+```bash
+node scripts/diagnose-live-lobby-lifecycle.mjs --check    # valida el entorno; no importa el SDK
+node scripts/diagnose-live-lobby-lifecycle.mjs --dry-run  # muestra los comandos y el plazo
+
+# La corrida real necesita los emuladores ya levantados (auth 9299, database 9200):
+(cd firebase/live && ../spark-proof/node_modules/.bin/firebase emulators:exec \
+  --only auth,database --project demo-jla-live-lobby \
+  "node ../../scripts/diagnose-live-lobby-lifecycle.mjs")
+```
+
+- Exige el proyecto **exacto** `demo-jla-live-lobby`, `127.0.0.1:9299` y `127.0.0.1:9200`; con
+  cualquier otro entorno sale con `2` **antes** de importar el SDK, y nunca toca Firebase real.
+- Cuatro modos, cada uno en su **propio proceso**: `baseline` (sólo Auth), `auth-db` (conexión a
+  Database + un intento de código propio real con `serverTimestamp` + el orden actual
+  `goOffline` → `deleteApp`), `owner-fetch` (sólo REST con bypass del dueño, cuerpo drenado, sin SDK)
+  y `signout-experiment` (`signOut` público antes de borrar la app).
+- `async_hooks` se engancha **antes** de importar Firebase: se listan los temporizadores con
+  `hasRef` y su pila de creación (sólo rutas), y los sockets con constructor y extremos local/remoto;
+  nunca objetos del SDK, tokens, registros de Auth ni el entorno completo.
+- Plazo duro de **6 s por modo** (máximo 24 s en total), medido desde el padre. Al vencer se informa
+  `FAIL 124` y se envía `SIGTERM` **sólo a ese hijo**; no hay force-exit, ni `unref` de handles, ni
+  kill general. Si un modo no termina solo, ese es el hallazgo, no un verde.
+- Códigos de salida: `0` todos los modos base terminaron solos; `1` algún modo base no terminó o
+  falló (hallazgo del diagnóstico, **no** aprobación de la función); `2` entorno o uso incorrecto.
+- El experimento `signOut` es **sólo** para atribuir el temporizador de refresco de Auth y se corre
+  con cuentas anónimas efímeras del emulador. **No se adopta en producción**: la identidad anónima
+  persistente es la que permite reincorporarse conservando alias y progreso, y `signOut` la borraría.
+
 ## Roadmap
 
 | Fase | Entregable | Estado |
@@ -269,5 +447,5 @@ La especificación completa está en `JLA_Dinamicas_Biblicas_Roadmap_y_Prompt_Ma
 - La publicación existe en su forma mínima (una actividad por juego). Biblioteca con búsqueda, filtros, papelera y respaldo JSON: fase 7.
 - No hay impresión ni PDF: fase 6.
 - No hay service worker: la aplicación necesita conexión en la primera carga y en cada recarga mientras no exista la fase 9.
-- El configurador local de la sopa prepara el tablero, pero **no hay multijugador real**: no existen salas, autenticación de jugadores, códigos QR, sincronización ni Firebase. Esta pantalla solo deja listo el set de palabras y el tablero aprobado.
+- El configurador local prepara el tablero y las tres pantallas del **lobby multijugador sólo funcionan con emuladores locales** (ver «Lobby multijugador local»): no hay rondas, puntajes ni despliegue. La app publicada no usa Firebase.
 - El PIN no resiste a alguien con acceso al navegador (ver arriba).

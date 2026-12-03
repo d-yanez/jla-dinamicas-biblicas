@@ -1,0 +1,31 @@
+/* Scoped waiting-lobby surfaces; the classic game selectors remain untouched. */
+.live-lobby [hidden] { display: none; }
+.live-lobby > * { margin-bottom: var(--space-3); }
+.live-lobby__connection { color: var(--on-surface-muted); font-size: .9rem; }
+.live-lobby__form { display: grid; gap: var(--space-2); max-width: 34rem; }
+.live-lobby__form .input { width: 100%; min-width: 0; }
+.live-lobby__layout { display: grid; gap: var(--space-3); align-items: start; }
+.live-lobby__layout > * { min-width: 0; }
+.live-lobby__share { display: flex; flex-direction: column; align-items: center; gap: var(--space-2); }
+.live-lobby__code { font-family: var(--font-mono); font-size: clamp(2rem, 9vw, 3.5rem); font-weight: 800; letter-spacing: .12em; margin: 0; color: var(--surface-brand); }
+.live-lobby__qr { width: min(100%, 16rem); height: auto; background: white; border-radius: var(--radius-sm); }
+.live-lobby__link { display: block; max-width: 100%; overflow-wrap: anywhere; font-size: .85rem; }
+.live-lobby__count { font-weight: 750; font-size: 1.15rem; }
+.live-lobby__state, .live-lobby__mine { color: var(--on-surface-muted); }
+.live-lobby__roster { list-style: none; padding: 0; display: grid; gap: var(--space-2); }
+.live-lobby__person { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: var(--space-2); background: var(--surface-raised); }
+.live-lobby__person[data-self=true] { border-color: var(--border-strong); }
+.live-lobby__glyph { font-size: 1.75rem; }
+.live-lobby__person-name { flex: 1; min-width: 4rem; overflow-wrap: anywhere; }
+.live-lobby__presence { color: var(--on-surface-muted); font-size: .8rem; }
+.live-lobby__avatars { min-width: 0; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .5rem; border: 1px solid var(--border); border-radius: var(--radius-sm); padding: var(--space-2); }
+.live-lobby__avatar-choice { min-height: var(--tap-size); display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: .25rem; border: 1px solid var(--border); border-radius: var(--radius-sm); padding: .4rem; cursor: pointer; }
+.live-lobby__avatar-choice:has(input:checked) { background: var(--accent); border-color: var(--border-strong); }
+.live-lobby__avatar-choice input { accent-color: var(--surface-brand); }
+.live-lobby__avatar-label { font-size: .75rem; }
+.live-lobby--projector .live-lobby__roster { grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr)); }
+.live-lobby--projector .live-lobby__person-name { font-size: 1.25rem; font-weight: 700; }
+.live-lobby--projector .live-lobby__glyph { font-size: 2rem; }
+@media (min-width: 54rem) {
+	.live-lobby__layout { grid-template-columns: minmax(0, 1.5fr) minmax(15rem, 1fr); }
+}
