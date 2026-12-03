@@ -45,6 +45,7 @@ node --test tests/*.test.mjs
 
 # 58 verificaciones funcionales en un navegador real (Playwright, opcional)
 node tests/browser-smoke.mjs
+node tests/live-public-browser.mjs
 
 # 14 verificaciones del configurador local de tableros (Playwright, opcional)
 JLA_BROWSER_CHANNEL=chrome node tests/sopa-live-browser.mjs
@@ -295,8 +296,11 @@ que una pantalla recargada —con un UID anónimo nuevo— no quede sin cupo.
    comprobante por identidad: el tiempo del servidor determina entre 500 y 1000 puntos. El
    anfitrión ve el puntaje derivado; el proyector sólo ve el tablero y el tiempo. No se escribe
    una cuenta atrás cada segundo. Tras recargar, la misma identidad conserva su comprobante.
-5. El QR contiene `127.0.0.1`: **no sirve desde un teléfono físico distinto**. Lo comprobado es
-   un navegador con viewport móvil en este equipo. No uses estas rutas como evento real.
+5. En el modo emulador el QR contiene `127.0.0.1`: **no sirve desde un teléfono físico distinto**.
+   Lo comprobado es un navegador con viewport móvil en este equipo (360x640 y 390x844, sin
+   desborde horizontal y con objetivos táctiles de al menos 44 px). El modo público arma el
+   enlace del sitio publicado, sin loopback y sin `?modo=emulador` (ver «Enlaces y textos por
+   modo»), pero sigue apagado: no uses estas rutas como evento real.
 
 Las rutas requieren `?modo=emulador` y loopback; sin ese modo o en un host público fallan
 cerradas. El modo público está preparado pero **apagado** (ver «Modo público», más abajo).
@@ -402,6 +406,8 @@ se carga con `import()` dinámico sólo al crear el cliente.
 | `buildRankingCsv(entries)` | CSV del ranking (BOM, acentos, empates, sin fórmulas): arma el archivo en el navegador |
 | `subscribeLobby(roomId, cb)` / `subscribeOwnMember` / `subscribePresence` | devuelven `unsubscribe`. Tres listeners acotados, nunca sobre la raíz |
 | `dispose()` | cierra listeners y la app del SDK |
+| `liveRoomLinks({ mode, origin, basePath, code })` | enlace de ingreso y de pantalla según el modo: emulador con `?modo=emulador`, público en el sitio publicado |
+| `lobbyCopy(mode)` | textos de la pantalla según el modo (aviso de emulador o texto neutro con Google) |
 | `buildJoinUrl`, `createJoinQrDataUrl`, `readQrFromImageData` | enlace y QR locales (el QR es opcional y se descarga aparte) |
 
 ### Modelo de datos (todo bajo hojas exactas)
@@ -456,6 +462,36 @@ Las reglas del servidor no cambian: siguen exigiendo `allowlist/<uid> === true` 
 `google.com` para crear salas, y siguen negando todo a participantes y pantallas. Encender el
 interruptor **no** publica reglas ni despliega nada.
 
+#### Enlaces y textos por modo (T4)
+
+El modo resuelto decide el enlace, el QR y los textos. La función pura es
+`liveRoomLinks({ mode, origin, basePath, code })` (`src/live/lobby/links.js`) y la usan tanto el
+enlace visible como el QR del anfitrión:
+
+| Modo | Enlace de ingreso | Pantalla pública |
+| --- | --- | --- |
+| `emulator` | `http://127.0.0.1:8080/#/juego/sopa/sala/000042?modo=emulador` | `…/#/juego/sopa/pantalla/000042?modo=emulador` |
+| `publico` | `https://d-yanez.github.io/jla-dinamicas-biblicas/#/juego/sopa/sala/000042` | `https://d-yanez.github.io/jla-dinamicas-biblicas/#/juego/sopa/pantalla/000042` |
+
+- El modo público **nunca** comparte loopback ni `?modo=emulador`: usa el origen y la ruta
+  publicados que ya exigió la configuración, así que el enlace se puede abrir desde un teléfono y
+  el QR codifica exactamente ese enlace (S9). El modo emulador conserva su enlace de siempre.
+- El modo sin resolver (interruptor apagado) no arma enlaces.
+- Los textos salen de `lobbyCopy(mode)` (`src/live/lobby/copy.js`): el emulador mantiene «Piloto
+  local · Firebase emulado», su aviso de localhost y **Entrar como administrador de prueba**; el
+  sitio publicado usa texto neutro, sin «emulado», y el anfitrión ve **Entrar con Google**.
+- Si la cuenta del anfitrión no está en `allowlist/<uid>`, el sitio publicado muestra el UID en un
+  campo de sólo lectura con el botón **Copiar UID** y el paso manual; la aplicación nunca escribe
+  la lista. En el emulador se conserva el mensaje del sembrado local.
+
+`node tests/live-public-browser.mjs` comprueba esto **sin encender el interruptor ni tocar
+Firebase real**: intercepta con Playwright el origen publicado, sirve el build local y verifica
+que (a) las rutas Live fallan cerradas con «El modo en vivo todavía no está habilitado» y no piden
+ningún recurso de Firebase ni de Google, (b) la portada y los juegos clásicos siguen funcionando en
+ese origen sin cargar el SDK (S5), (c) los textos públicos y el UID copiable, (d) el QR codifica
+exactamente el enlace publicado y (e) 360x640 y 390x844 no desbordan. Las comprobaciones de móvil en
+emulador (ingreso y ronda) viven en `tests/live-lobby-ui-browser.mjs`.
+
 ### Límites de esta fase (declarados, no resueltos)
 
 - **Cupos fijos, no cuotas por persona**: tres pantallas públicas y cuatro conexiones por
@@ -477,6 +513,9 @@ interruptor **no** publica reglas ni despliega nada.
 - El proveedor Google real y el bootstrap del UID real son un paso humano posterior (ver
   «Modo público»): en el emulador se sigue probando con la credencial falsa. No se probó OAuth
   real ni Safari/hardware.
+- Los enlaces y el QR del modo público ya son alcanzables desde un teléfono, pero **no se probó
+  hardware real**: anfitrión, jugadores, proyector, reconexión y carga de 30 participantes en
+  dispositivos físicos siguen pendientes (T6), igual que los límites de Spark.
 - Sin despliegue: el modo público está preparado pero falla cerrado; no se leen credenciales,
   configuración privada ni logs de autenticación.
 

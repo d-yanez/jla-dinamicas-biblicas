@@ -1,6 +1,6 @@
 // Lobby presentation only. Untrusted aliases and messages are always text nodes.
 import { el } from "./dom.js";
-import { AVATAR_IDS } from "../live/lobby/index.js";
+import { AVATAR_IDS, lobbyCopy } from "../live/lobby/index.js";
 import { createRoundView } from "./live-round.js";
 
 const AVATARS = {
@@ -23,20 +23,22 @@ function saveCsv(filename, text) {
 	setTimeout(() => URL.revokeObjectURL(url), 5_000);
 }
 
-export function createLobbyView({ role, code = "", actions }) {
+export function createLobbyView({ role, code = "", mode, actions }) {
 	const admin = role === "admin";
 	const projector = role === "viewer";
+	// Los textos salen del modo resuelto (T4): el emulador avisa que Firebase está emulado y el
+	// sitio publicado usa texto neutro con ingreso de Google para el anfitrión.
+	const copy = lobbyCopy(mode);
 	let busy = false;
 	let roundStarted = false;
-	const status = el("p", { class: "notice notice--info", role: "status", "aria-live": "polite" }, "Preparando el piloto local…");
+	const status = el("p", { class: "notice notice--info", role: "status", "aria-live": "polite" }, copy.status);
 	const connection = el("p", { class: "live-lobby__connection", role: "status" }, "Sin conexión iniciada");
 	const headings = { admin: "Administrar sala", viewer: "JLA Live · pantalla pública", player: "Entrar a JLA Live" };
 	const title = el("h1", {}, headings[role]);
 	const root = el("main", { class: `page live-lobby${projector ? " live-lobby--projector play" : ""}`, id: "contenido", tabindex: "-1" },
-		el("p", { class: "badge badge--gold" }, "Piloto local · Firebase emulado"), title,
-		el("p", { class: "field__hint" }, "Sin servicios pagos ni conexión con la base real. El QR de localhost todavía no permite entrar desde otros teléfonos."),
-		connection, status);
-	const login = admin ? el("button", { type: "button", class: "btn btn--primary", "data-action": "authenticate", onclick: () => actions.authenticate() }, "Entrar como administrador de prueba") : null;
+		el("p", { class: "badge badge--gold" }, copy.badge), title,
+		el("p", { class: "field__hint" }, copy.hint), connection, status);
+	const login = admin ? el("button", { type: "button", class: "btn btn--primary", "data-action": "authenticate", onclick: () => actions.authenticate() }, copy.login) : null;
 	if (login) root.append(login);
 	const titleInput = el("input", { class: "input", id: "live-title", value: "Sopa de letras · JLA", maxlength: "80", required: true });
 	const createButton = el("button", { type: "submit", class: "btn btn--primary", "data-action": "create" }, "Crear sala con el tablero aprobado");
@@ -54,6 +56,15 @@ export function createLobbyView({ role, code = "", actions }) {
 			el("input", { type: "radio", name: "live-avatar", value: id, checked: id === "dove" }),
 			el("span", { "aria-hidden": "true" }, glyph), el("span", { class: "live-lobby__avatar-label" }, label)));
 	}
+	// Cuenta no autorizada: el UID se muestra en un campo de sólo lectura y se puede copiar.
+	// La aplicación nunca escribe la lista de anfitriones.
+	const hostUid = el("input", { class: "input live-lobby__uid", id: "live-host-uid", type: "text", readonly: true, "data-live-host-uid": "", value: "" });
+	const hostAllowlist = el("section", { class: "panel live-lobby__allowlist", hidden: true, "aria-labelledby": "live-allowlist-title" },
+		el("h2", { id: "live-allowlist-title" }, copy.allowlistTitle),
+		el("p", { class: "field__hint" }, copy.allowlistHint),
+		el("label", { class: "field__label", for: "live-host-uid" }, copy.allowlistUidLabel), hostUid,
+		el("div", { class: "form-actions" },
+			el("button", { class: "btn btn--ghost", type: "button", "data-action": "copy-uid", onclick: () => actions.copyUid(hostUid.value) }, copy.copyUid)));
 	const joinForm = el("form", { class: "panel live-lobby__form" },
 		el("label", { class: "field__label", for: "live-code" }, "Código de seis dígitos"), codeInput,
 		el("label", { class: "field__label", for: "live-alias" }, "Nombre o alias"), aliasInput, avatars,
@@ -63,6 +74,7 @@ export function createLobbyView({ role, code = "", actions }) {
 		void actions.join({ code: codeInput.value, alias: aliasInput.value, avatar: joinForm.querySelector("input[name=live-avatar]:checked").value });
 	});
 	if (role === "player") root.append(joinForm);
+	if (admin) root.append(hostAllowlist);
 	const codeDisplay = el("p", { class: "live-lobby__code", "data-live-code": "", "aria-label": "Código de la sala" });
 	const roomStatus = el("p", { class: "live-lobby__state", role: "status" });
 	const mine = el("p", { class: "live-lobby__mine", "data-live-member": "" });
@@ -111,12 +123,19 @@ export function createLobbyView({ role, code = "", actions }) {
 		tickRound: (now) => round.tick(now),
 		roundResult: (message, score) => round.result(message, score),
 		roundScores: (entries) => round.leaderboard(entries),
-		connected(value) { connection.textContent = value ? "Conectado al emulador local" : "Reconectando con el emulador local…"; },
+		connected(value) { connection.textContent = value ? copy.connected : copy.reconnecting; },
 		adminReady(approved) {
 			login.hidden = true;
 			createForm.hidden = false;
 			createButton.dataset.ineligible = String(!approved);
 			createButton.disabled = !approved || busy;
+		},
+		/** Cuenta de Google fuera de `allowlist`: mensaje y UID copiable, sin auto-habilitarse. */
+		notAllowlisted({ uid, message }) {
+			hostUid.value = typeof uid === "string" ? uid : "";
+			hostAllowlist.hidden = false;
+			say(message ?? "Tu cuenta de Google no está en la lista de anfitriones autorizados.", true);
+			createForm.hidden = true;
 		},
 		block(message) {
 			say(message, true); joinForm.hidden = true; createForm.hidden = true; if (login) login.hidden = true;

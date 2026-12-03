@@ -125,3 +125,5 @@ export {
 } from "./updates.js";
 export { RANKING_CSV_COLUMNS, buildRankingCsv, normalizeRanking } from "./ranking.js";
 export { createJoinQrDataUrl, createJoinQrSvg, joinUrlFor, projectorUrlFor, readQrFromImageData } from "./qr.js";
+export { liveRoomLinks } from "./links.js";
+export { lobbyCopy } from "./copy.js";

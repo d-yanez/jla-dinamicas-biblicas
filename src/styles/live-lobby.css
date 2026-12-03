@@ -11,6 +11,10 @@
 .live-lobby__qr { width: min(100%, 16rem); height: auto; background: white; border-radius: var(--radius-sm); }
 .live-lobby__link { display: block; max-width: 100%; overflow-wrap: anywhere; font-size: .85rem; }
 .live-lobby__count { font-weight: 750; font-size: 1.15rem; }
+.live-lobby__allowlist { display: grid; gap: var(--space-2); min-width: 0; }
+.live-lobby__uid { width: 100%; min-width: 0; font-family: var(--font-mono); font-size: .95rem; overflow-wrap: anywhere; }
+.live-lobby__allowlist .form-actions { flex-wrap: wrap; }
+.live-lobby .notice { overflow-wrap: anywhere; }
 .live-lobby__state, .live-lobby__mine { color: var(--on-surface-muted); }
 .live-lobby__roster { list-style: none; padding: 0; display: grid; gap: var(--space-2); }
 .live-lobby__person { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: var(--space-2); background: var(--surface-raised); }
