@@ -40,7 +40,7 @@ Funciona igual publicado en una subruta porque:
 ## Verificar antes de usar
 
 ```bash
-# 219 pruebas unitarias de la lógica pura (Node 22+, sin dependencias)
+# 220 pruebas unitarias de la lógica pura (Node 22+, sin dependencias)
 node --test tests/*.test.mjs
 
 # 58 verificaciones funcionales en un navegador real (Playwright, opcional)
@@ -87,9 +87,11 @@ La portada de la sopa suma un acceso secundario, **Configurar tablero local**, e
 
 El proyecto independiente `jla-dinamicas-biblicas` ya tiene **Firebase habilitado**, la app web **JLA Live** registrada y facturación verificada como **deshabilitada** (Spark). El primer intento de incorporación falló con `401 UNAUTHENTICATED`; después de renovar la sesión de Firebase CLI se completó correctamente. No se vinculó ninguna cuenta de facturación ni se desplegó el frontend en Firebase Hosting: el sitio sigue en GitHub Pages.
 
-La app web tiene el ID `1:782246546380:web:f3ea59bb8563683f63ab69`. Este identificador es público y no es una credencial administrativa. Realtime Database y Authentication todavía no están configurados ni conectados al juego.
+La app web tiene el ID `1:782246546380:web:f3ea59bb8563683f63ab69`. Este identificador es público y no es una credencial administrativa. Realtime Database ya existe en `us-central1`, con URL real `https://jla-dinamicas-biblicas-default-rtdb.firebaseio.com`. La consulta de reglas publicadas devolvió `.read: false` y `.write: false`, y una lectura anónima recibió `401 Permission denied`; ambas comprobaciones fueron ejecutadas por la sesión principal, sin escribir datos. La revisión independiente comparó los seis campos públicos de `firebase/client-config.public.json` contra la configuración real descargada del SDK (7/7 verificaciones estructurales), pero no pudo ejecutar comprobaciones de red bajo las restricciones de su rol. La segunda consulta independiente de facturación también quedó sin prueba por cuota; la lectura posterior a agregar Firebase de la sesión principal dio `billingEnabled: false`, y la consola mostrada por el propietario indica Spark. No es una aprobación de seguridad de todo el multijugador.
 
-Para crear la primera base de forma verificablemente cerrada:
+`firebase/client-config.public.json` contiene solo la configuración pública del cliente (incluida la API key pública del SDK), no tokens, contraseñas ni credenciales administrativas. El archivo todavía **no conecta la aplicación al servicio**. Authentication, permisos de salas y el juego en línea siguen pendientes.
+
+La primera base ya fue creada. Estos pasos documentan su configuración inicial; **no vuelvas a crear otra instancia**:
 
 1. Abrí [Realtime Database del proyecto JLA](https://console.firebase.google.com/project/jla-dinamicas-biblicas/database) con la cuenta autorizada.
 2. Elegí **Crear base de datos** en **Realtime Database**, no en Cloud Firestore.
@@ -108,7 +110,9 @@ Para crear la primera base de forma verificablemente cerrada:
 
 Si aparece un pedido de vincular facturación o pasar a Blaze, cancelá ese paso: no está autorizado. No copies tokens, contraseñas ni claves privadas. Después de crear la base se debe verificar su URL real y obtener nuevamente la configuración pública del SDK; no se adivina la URL a partir del ID del proyecto.
 
-La CLI también documenta `firebase init database` para crear la primera instancia, pero en esta etapa no se verificaron las reglas iniciales de ese flujo; por eso se usa la selección explícita de modo bloqueado en la consola. Las reglas del experimento `firebase/spark-proof/` no son reglas listas para producción y no se despliegan automáticamente. El configurador local funciona sin completar estos pasos.
+La CLI también documenta `firebase init database` para crear la primera instancia, pero en esta etapa no se verificaron las reglas iniciales de ese flujo; por eso se usa la selección explícita de modo bloqueado en la consola. Las reglas del experimento `firebase/spark-proof/` no son reglas listas para producción y no se despliegan automáticamente. El configurador local funciona sin completar la conexión multijugador.
+
+El siguiente paso de configuración es confirmar **Authentication → Proveedores de acceso → Anónimo → Habilitar → Guardar** en la consola de este proyecto. No habilites SMS, servicios pagos ni reglas abiertas. Habilitar un proveedor de identidad no concede permisos sobre la base: las reglas permanecen bloqueadas hasta implementar y probar los permisos de salas.
 
 ## El PIN: qué protege y qué no
 
