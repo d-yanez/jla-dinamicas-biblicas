@@ -372,12 +372,18 @@ test("cerrar y bloquear escriben sólo metadatos del anfitrión", () => {
 });
 
 test("presencia, espectador e intento usan el reloj del servidor", () => {
-	const presence = buildPresenceUpdate({ roomId: "room-0001", uid: "uid-player", connectionId: "conn-0001" });
-	assert.equal(presence["rooms/room-0001/presence/uid-player/connections/conn-0001/at"], SERVER_TIMESTAMP);
-	assert.equal(presence["rooms/room-0001/presence/uid-player/connections/conn-0001/id"], "conn-0001");
-	const viewer = buildViewerUpdate({ roomId: "room-0001", uid: "uid-viewer" });
+	const presence = buildPresenceUpdate({ roomId: "room-0001", uid: "uid-player", connectionId: "c0" });
+	assert.equal(presence["rooms/room-0001/presence/uid-player/connections/c0/at"], SERVER_TIMESTAMP);
+	assert.equal(presence["rooms/room-0001/presence/uid-player/connections/c0/id"], "c0");
+	// Cuatro cupos fijos: ningún identificador de conexión libre llega al servidor.
+	assert.throws(() => buildPresenceUpdate({ roomId: "room-0001", uid: "uid-player", connectionId: "c4" }), TypeError);
+	assert.throws(() => buildPresenceUpdate({ roomId: "room-0001", uid: "uid-player", connectionId: "conn-0001" }), TypeError);
+	const viewer = buildViewerUpdate({ roomId: "room-0001", uid: "uid-viewer", slot: 2 });
 	assert.equal(viewer["rooms/room-0001/viewers/uid-viewer/role"], "viewer");
 	assert.equal(viewer["rooms/room-0001/viewers/uid-viewer/since"], SERVER_TIMESTAMP);
+	assert.equal(viewer["rooms/room-0001/viewers/uid-viewer/slot"], "2");
+	assert.equal(viewer["rooms/room-0001/viewerSlots/2/uid"], "uid-viewer");
+	assert.throws(() => buildViewerUpdate({ roomId: "room-0001", uid: "uid-viewer", slot: 3 }), TypeError);
 	assert.deepEqual(buildCodeAttemptUpdate({ uid: "u1" }), { [codeAttemptPath("u1")]: SERVER_TIMESTAMP });
 	assert.deepEqual(buildCodeAttemptUpdate({ uid: "u1", code: "042731" }), { [codeAttemptPath("u1")]: SERVER_TIMESTAMP, "codeClaims/u1": "042731" });
 	assert.throws(() => buildCodeAttemptUpdate({ uid: "u1", code: "42731" }), TypeError);
@@ -552,7 +558,7 @@ test("las reglas siguen siendo de hoja exacta y el código exige sala viva", asy
 	const room = rules.rooms["$roomId"];
 	assert.equal(room[".read"], undefined);
 	assert.equal(room[".write"], undefined);
-	for (const container of ["meta", "board", "seats", "members", "viewers", "presence", "bans"]) {
+	for (const container of ["meta", "board", "seats", "members", "viewers", "viewerSlots", "presence", "bans"]) {
 		assert.equal(room[container][".write"], false, `${container} no se escribe como contenedor completo`);
 	}
 	assert.equal(room.board[".read"].includes("allowlist"), true);
@@ -581,12 +587,46 @@ test("las reglas siguen siendo de hoja exacta y el código exige sala viva", asy
 		assert.match(rule, /newData\.parent\(\)/u, `member/${field} también mira la escritura fusionada`);
 	}
 
-	// Presencia: borrar la conexión propia vale incluso si el nodo no existe todavía
-	// (el onDisconnect se registra antes de publicar), y sólo para el propio UID.
-	const connectionDelete = room.presence["$uid"].connections["$connId"][".write"];
-	assert.match(connectionDelete, /auth\.uid === \$uid/u);
-	assert.match(connectionDelete, /!newData\.exists\(\)/u);
-	assert.equal(connectionDelete.includes("data.exists()"), false, "el registro previo no puede ser obligatorio para el onDisconnect");
+	// Presencia: cuatro cupos fijos. Borrar la conexión propia vale incluso si el nodo no
+	// existe todavía (el onDisconnect se registra antes de publicar), y sólo para el UID propio.
+	assert.equal("$connId" in room.presence["$uid"].connections, false, "no hay identificadores de conexión libres");
+	for (const connectionId of ["c0", "c1", "c2", "c3"]) {
+		const connection = room.presence["$uid"].connections[connectionId];
+		const connectionDelete = connection[".write"];
+		assert.match(connectionDelete, /auth\.uid === \$uid/u);
+		assert.match(connectionDelete, /!newData\.exists\(\)/u);
+		assert.equal(connectionDelete.includes("data.exists()"), false, "el registro previo no puede ser obligatorio para el onDisconnect");
+		assert.match(connection.id[".write"], new RegExp(`\\b${connectionId}\\b`, "u"), `${connectionId}: el id es el cupo`);
+		for (const field of ["id", "at", "schema"]) {
+			assert.match(connection[field][".write"], /createdAt'\)\.val\(\) \+ 86400000/u, `${connectionId}/${field}: la presencia vence con la sala`);
+		}
+	}
+	assert.equal(room.presence["$uid"].connections.c4, undefined, "no existe un quinto cupo de conexión");
+
+	// Pantallas públicas: tres cupos exactos y recíprocos con el registro del espectador.
+	assert.match(room.viewers["$uid"].slot[".write"], /viewerSlots/u, "el registro exige el cupo reservado");
+	for (const slot of ["0", "1", "2"]) {
+		const cupo = room.viewerSlots[slot];
+		assert.equal(cupo[".write"], false, `el cupo ${slot} no se escribe como contenedor`);
+		assert.match(cupo.uid[".write"], /viewers/u, `el cupo ${slot} exige el registro recíproco`);
+		assert.match(cupo.uid[".write"], /!data\.parent\(\)\.exists\(\)/u, `el cupo ${slot} no se pisa`);
+	}
+	assert.equal(room.viewerSlots["3"], undefined, "no existe un cuarto cupo de pantalla");
+	assert.equal("$slot" in room.viewerSlots, false, "los cupos de pantalla son exactos, no un comodín");
+
+	// Lecturas compartidas: vencen con la sala; la rama del anfitrión no cambia.
+	for (const [label, read] of [
+		["meta", room.meta[".read"]],
+		["seats", room.seats[".read"]],
+		["members", room.members[".read"]],
+		["viewers", room.viewers[".read"]],
+		["viewerSlots", room.viewerSlots[".read"]],
+		["presence", room.presence[".read"]],
+		["round/public", room.round.public[".read"]],
+	]) {
+		assert.match(read, /hostUid/u, `${label}: el anfitrión sigue leyendo`);
+		assert.match(read, /createdAt'\)\.val\(\) \+ 86400000/u, `${label}: la lectura de miembro/espectador vence`);
+	}
 });
 
 test("las fixtures efímeras cierran Auth antes de borrar la app y sólo del proyecto demo", async () => {

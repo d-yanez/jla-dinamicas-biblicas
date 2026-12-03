@@ -16,6 +16,7 @@ export const LIVE_ERROR = Object.freeze({
 	roomClosed: "LIVE_ROOM_CLOSED",
 	roomExpired: "LIVE_ROOM_EXPIRED",
 	roomFull: "LIVE_ROOM_FULL",
+	viewerFull: "LIVE_VIEWER_FULL",
 	banned: "LIVE_BANNED",
 	permissionDenied: "LIVE_PERMISSION_DENIED",
 	createFailed: "LIVE_ROOM_CREATE_FAILED",

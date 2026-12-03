@@ -48,7 +48,7 @@ async function openViewer(t, roomId) {
 	const viewer = await openSession();
 	t.after(() => viewer.close());
 	await claimRoom(viewer.uid, roomId);
-	await viewer.update(buildViewerUpdate({ roomId, uid: viewer.uid }));
+	await viewer.update(buildViewerUpdate({ roomId, uid: viewer.uid, slot: 0 }));
 	return viewer;
 }
 
@@ -70,13 +70,13 @@ test("el espectador lee lo público y no escribe nada de la sala", async (t) => 
 	// Presencia real del jugador: sin una conexión publicada, `presence` sería `null` por
 	// ausencia de datos y no por permisos. Se publica la conexión propia antes de leer.
 	await player.update({
-		[`rooms/${roomId}/presence/${player.uid}/connections/viewer-read-1/id`]: "viewer-read-1",
-		[`rooms/${roomId}/presence/${player.uid}/connections/viewer-read-1/at`]: SERVER_TIMESTAMP,
-		[`rooms/${roomId}/presence/${player.uid}/connections/viewer-read-1/schema`]: "jla.live.presence.v1",
+		[`rooms/${roomId}/presence/${player.uid}/connections/c0/id`]: "c0",
+		[`rooms/${roomId}/presence/${player.uid}/connections/c0/at`]: SERVER_TIMESTAMP,
+		[`rooms/${roomId}/presence/${player.uid}/connections/c0/schema`]: "jla.live.presence.v1",
 	});
 	const presence = await viewer.get(`rooms/${roomId}/presence`);
 	assert.deepEqual(Object.keys(presence), [player.uid]);
-	assert.deepEqual(Object.keys(presence[player.uid].connections), ["viewer-read-1"]);
+	assert.deepEqual(Object.keys(presence[player.uid].connections), ["c0"]);
 
 	for (const path of ["meta", "seats", "members", "presence", "viewers"]) {
 		assert.notEqual(await viewer.get(`rooms/${roomId}/${path}`), null, `el espectador debería leer ${path}`);
@@ -88,7 +88,7 @@ test("el espectador lee lo público y no escribe nada de la sala", async (t) => 
 		["candado", () => viewer.update({ [`rooms/${roomId}/meta/locked`]: true })],
 		["expulsión", () => viewer.update({ [`rooms/${roomId}/bans/otro/uid`]: "otro" })],
 		["tablero", () => viewer.update({ [`rooms/${roomId}/board/grid`]: "A".repeat(400) })],
-		["espectador ajeno", () => viewer.update(buildViewerUpdate({ roomId, uid: "otro-uid" }))],
+		["espectador ajeno", () => viewer.update(buildViewerUpdate({ roomId, uid: "otro-uid", slot: 1 }))],
 	]) {
 		await assert.rejects(action, (error) => error.code === "PERMISSION_DENIED", label);
 	}
@@ -97,7 +97,7 @@ test("el espectador lee lo público y no escribe nada de la sala", async (t) => 
 test("un jugador que se registra como espectador no gana ningún privilegio", async (t) => {
 	const { player, roomId } = await roomWithPlayer(t);
 	await claimRoom(player.uid, roomId);
-	await player.update(buildViewerUpdate({ roomId, uid: player.uid }));
+	await player.update(buildViewerUpdate({ roomId, uid: player.uid, slot: 0 }));
 
 	await assert.rejects(() => player.get(`rooms/${roomId}/board`), (error) => error.code === "PERMISSION_DENIED");
 	await assert.rejects(() => player.update({ [`rooms/${roomId}/meta/locked`]: true }), (error) => error.code === "PERMISSION_DENIED");
@@ -146,7 +146,7 @@ test("registrar el espectador y la butaca en la misma escritura tampoco habilita
 	// Una sola actualización atómica: registro de espectador + butaca + membresía. La
 	// regla mira la vista fusionada de la escritura, no sólo el estado anterior.
 	await assert.rejects(
-		() => intruder.update({ ...buildViewerUpdate({ roomId, uid: intruder.uid }), ...rawJoinUpdate({ roomId, uid: intruder.uid, seatKey: "5" }) }),
+		() => intruder.update({ ...buildViewerUpdate({ roomId, uid: intruder.uid, slot: 0 }), ...rawJoinUpdate({ roomId, uid: intruder.uid, seatKey: "5" }) }),
 		(error) => error.code === "PERMISSION_DENIED",
 		"espectador y butaca en la misma escritura",
 	);
@@ -219,15 +219,15 @@ test("la presencia es por conexión y sólo del propio UID", async (t) => {
 	t.after(() => intruder.close());
 
 	await player.update({
-		[`rooms/${roomId}/presence/${player.uid}/connections/conn-aaaa/id`]: "conn-aaaa",
-		[`rooms/${roomId}/presence/${player.uid}/connections/conn-aaaa/at`]: SERVER_TIMESTAMP,
-		[`rooms/${roomId}/presence/${player.uid}/connections/conn-aaaa/schema`]: "jla.live.presence.v1",
+		[`rooms/${roomId}/presence/${player.uid}/connections/c0/id`]: "c0",
+		[`rooms/${roomId}/presence/${player.uid}/connections/c0/at`]: SERVER_TIMESTAMP,
+		[`rooms/${roomId}/presence/${player.uid}/connections/c0/schema`]: "jla.live.presence.v1",
 	});
 	await assert.rejects(
 		() =>
 			intruder.update({
-				[`rooms/${roomId}/presence/${player.uid}/connections/conn-bbbb/id`]: "conn-bbbb",
-				[`rooms/${roomId}/presence/${player.uid}/connections/conn-bbbb/at`]: SERVER_TIMESTAMP,
+				[`rooms/${roomId}/presence/${player.uid}/connections/c1/id`]: "c1",
+				[`rooms/${roomId}/presence/${player.uid}/connections/c1/at`]: SERVER_TIMESTAMP,
 			}),
 		(error) => error.code === "PERMISSION_DENIED",
 	);
@@ -235,9 +235,9 @@ test("la presencia es por conexión y sólo del propio UID", async (t) => {
 	await assert.rejects(
 		() =>
 			intruder.update({
-				[`rooms/${roomId}/presence/${intruder.uid}/connections/conn-cccc/id`]: "conn-cccc",
-				[`rooms/${roomId}/presence/${intruder.uid}/connections/conn-cccc/at`]: SERVER_TIMESTAMP,
-				[`rooms/${roomId}/presence/${intruder.uid}/connections/conn-cccc/schema`]: "jla.live.presence.v1",
+				[`rooms/${roomId}/presence/${intruder.uid}/connections/c1/id`]: "c1",
+				[`rooms/${roomId}/presence/${intruder.uid}/connections/c1/at`]: SERVER_TIMESTAMP,
+				[`rooms/${roomId}/presence/${intruder.uid}/connections/c1/schema`]: "jla.live.presence.v1",
 			}),
 		(error) => error.code === "PERMISSION_DENIED",
 	);

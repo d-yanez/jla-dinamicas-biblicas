@@ -20,6 +20,18 @@ export const LIVE_SCHEMA = Object.freeze({
 /** Fixed admission table: thirty player seats, numbered 0..29. */
 export const SEAT_CAPACITY = 30;
 
+/** Public screens per room: three slots, numbered 0..2. */
+export const VIEWER_SLOTS = 3;
+
+/** Fixed slot ids of the public screens. The rules repeat them as exact children. */
+export const VIEWER_SLOT_IDS = Object.freeze(Array.from({ length: VIEWER_SLOTS }, (_, index) => String(index)));
+
+/** Simultaneous connections per participant: four slots, named c0..c3. */
+export const PRESENCE_SLOTS = 4;
+
+/** Fixed connection ids. The rules repeat them as exact children; no free identifier fits. */
+export const PRESENCE_CONNECTION_IDS = Object.freeze(Array.from({ length: PRESENCE_SLOTS }, (_, index) => `c${index}`));
+
 /** Logical room/code lifetime. The rules compare `now` against the server `createdAt`. */
 export const ROOM_TTL_MS = 24 * 60 * 60 * 1000;
 
@@ -63,7 +75,8 @@ export const SERVER_TIMESTAMP = Object.freeze({ ".sv": "timestamp" });
 const ROOM_ID_PATTERN = /^[A-Za-z0-9-]{8,64}$/;
 const UID_PATTERN = /^[A-Za-z0-9_-]{1,128}$/;
 const CODE_PATTERN = /^[0-9]{6}$/;
-const CONNECTION_ID_PATTERN = /^[A-Za-z0-9_-]{8,64}$/;
+const CONNECTION_ID_PATTERN = /^c[0-3]$/;
+const VIEWER_SLOT_PATTERN = /^[0-2]$/;
 const SEAT_PATTERN = /^(?:[0-9]|[12][0-9])$/;
 
 export function isRoomId(value) {
@@ -84,6 +97,12 @@ export function isConnectionId(value) {
 
 export function isSeat(value) {
 	return typeof value === "string" ? SEAT_PATTERN.test(value) : Number.isInteger(value) && value >= 0 && value < SEAT_CAPACITY;
+}
+
+/** Cupo de pantalla pública: 0..2, como texto (los hijos de las reglas son exactos). */
+export function isViewerSlot(value) {
+	if (typeof value === "number") return Number.isInteger(value) && value >= 0 && value < VIEWER_SLOTS;
+	return typeof value === "string" && VIEWER_SLOT_PATTERN.test(value);
 }
 
 function required(value, pattern, label) {
@@ -136,8 +155,21 @@ export function viewerPath(roomId, uid, field) {
 	return field === undefined ? base : `${base}/${required(field, /^[A-Za-z]{2,16}$/, "el campo del espectador")}`;
 }
 
+export function viewerSlotsPath(roomId) {
+	return `${roomPath(roomId)}/viewerSlots`;
+}
+
+export function viewerSlotPath(roomId, slot) {
+	return `${viewerSlotsPath(roomId)}/${required(String(slot), VIEWER_SLOT_PATTERN, "el cupo de pantalla")}`;
+}
+
 export function presencePath(roomId) {
 	return `${roomPath(roomId)}/presence`;
+}
+
+/** Conexiones propias: es la única lectura que necesita `registerPresence` para elegir cupo. */
+export function presenceConnectionsPath(roomId, uid) {
+	return `${presencePath(roomId)}/${required(uid, UID_PATTERN, "el jugador")}/connections`;
 }
 
 export function connectionPath(roomId, uid, connectionId) {
@@ -180,6 +212,6 @@ export const BOARD_FIELDS = Object.freeze(["schema", "size", "wordCount", "diffi
 export const CODE_FIELDS = Object.freeze(["schema", "code", "roomId", "hostUid", "createdAt", "ttlMs"]);
 export const SEAT_FIELDS = Object.freeze(["uid", "alias", "avatar", "joinedAt", "schema"]);
 export const MEMBER_FIELDS = Object.freeze(["uid", "alias", "avatar", "seat", "joinedAt", "schema", "role"]);
-export const VIEWER_FIELDS = Object.freeze(["uid", "since", "schema", "role"]);
+export const VIEWER_FIELDS = Object.freeze(["uid", "slot", "since", "schema", "role"]);
 export const PRESENCE_FIELDS = Object.freeze(["id", "at", "schema"]);
 export const BAN_FIELDS = Object.freeze(["uid", "at", "by", "schema"]);

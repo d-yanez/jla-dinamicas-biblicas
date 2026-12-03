@@ -445,6 +445,37 @@ export function rawJoinUpdate({ roomId, uid, seatKey, alias = "Jugador", avatar 
 	};
 }
 
+/**
+ * Payload de espectador escrito a mano: el registro (`viewers/<uid>`) y su cupo
+ * (`viewerSlots/<slot>`) en una sola escritura, con el mismo slot en las dos mitades.
+ * Ninguna mitad se acepta sola: lo decide el servidor.
+ */
+export function viewerPayload({ roomId, uid, slot }) {
+	return {
+		[`rooms/${roomId}/viewerSlots/${slot}/uid`]: uid,
+		[`rooms/${roomId}/viewers/${uid}/uid`]: uid,
+		[`rooms/${roomId}/viewers/${uid}/slot`]: String(slot),
+		[`rooms/${roomId}/viewers/${uid}/since`]: SERVER_TIMESTAMP,
+		[`rooms/${roomId}/viewers/${uid}/role`]: "viewer",
+		[`rooms/${roomId}/viewers/${uid}/schema`]: "jla.live.viewer.v1",
+	};
+}
+
+/** Registro de espectador con el intento de código ya concedido a esa sesión. */
+export async function joinAsViewer(session, { roomId, slot }) {
+	await claimRoom(session.uid, roomId);
+	return session.update(viewerPayload({ roomId, uid: session.uid, slot }));
+}
+
+/** Payload de presencia escrito a mano: una conexión concreta del propio UID. */
+export function presencePayload({ roomId, uid, connectionId }) {
+	return {
+		[`rooms/${roomId}/presence/${uid}/connections/${connectionId}/id`]: connectionId,
+		[`rooms/${roomId}/presence/${uid}/connections/${connectionId}/at`]: SERVER_TIMESTAMP,
+		[`rooms/${roomId}/presence/${uid}/connections/${connectionId}/schema`]: "jla.live.presence.v1",
+	};
+}
+
 export function waitFor(predicate, { timeout = 10_000, interval = 50, label = "condición", awaitTimeout = AWAIT_TIMEOUT_MS } = {}) {
 	return new Promise((resolve, reject) => {
 		const started = Date.now();
