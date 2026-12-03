@@ -1,0 +1,99 @@
+// Contrato público del lobby en vivo (T1). La T2 consume este módulo y nada más.
+//
+// Módulos puros (sin red, sin `window`, sin `localStorage`): los alias, las rutas, los
+// códigos, el tablero y el estado derivado. El SDK real se carga de forma perezosa en
+// `createLiveClient`, y sólo contra el emulador local.
+
+export {
+	ALIAS_MAX_LENGTH,
+	ALIAS_MIN_LENGTH,
+	TITLE_MAX_LENGTH,
+	normalizeAlias,
+	validateAlias,
+	validateAvatar,
+	validateCode,
+	validateJoinInput,
+	validateTitle,
+} from "./alias.js";
+export { boardWordList, prepareBoardArtifact } from "./board.js";
+export { buildDemoGoogleIdToken, createLiveClient, resumeMembership } from "./client.js";
+export { CODE_DIGITS, createCodeCandidates, generateRoomCode } from "./codes.js";
+export {
+	LIVE_DEMO_DATABASE_NAMESPACE,
+	LIVE_DEMO_PROJECT_ID,
+	LIVE_EMULATOR_CONFIG,
+	LIVE_EMULATOR_PORTS,
+	LIVE_LOOPBACK_HOSTS,
+	assertEmulatorConfig,
+	isLoopbackHostname,
+	resolveLiveConfig,
+} from "./config.js";
+export { LIVE_ERROR, LiveError, isPermissionDenied, toLiveError } from "./errors.js";
+export { loadLiveFirebase, loadLiveQr } from "./firebase.js";
+export {
+	AVATAR_IDS,
+	BAN_FIELDS,
+	BOARD_FIELDS,
+	CODE_ATTEMPT_COOLDOWN_MS,
+	CODE_ATTEMPT_VALID_MS,
+	CODE_COLLISION_RETRIES,
+	CODE_FIELDS,
+	JOIN_ATTEMPTS,
+	LIVE_SCHEMA,
+	MEMBER_FIELDS,
+	PRESENCE_FIELDS,
+	ROOM_FIELDS,
+	ROOM_STATUS,
+	ROOM_TTL_MS,
+	SEAT_CAPACITY,
+	SEAT_FIELDS,
+	SERVER_TIMESTAMP,
+	VIEWER_FIELDS,
+	allowlistPath,
+	banPath,
+	bansPath,
+	boardPath,
+	codeAttemptPath,
+	connectionPath,
+	isCode,
+	isConnectionId,
+	isRoomId,
+	isSeat,
+	isUid,
+	memberPath,
+	membersPath,
+	presencePath,
+	roomCodePath,
+	roomMetaPath,
+	roomPath,
+	seatPath,
+	seatsPath,
+	viewerPath,
+	viewersPath,
+} from "./paths.js";
+export {
+	availableSeats,
+	buildJoinUrl,
+	buildProjectorUrl,
+	connectedMemberUids,
+	countConnectedPlayers,
+	deriveRoster,
+	isRoomExpired,
+	isRoomFull,
+	joinBlockReason,
+	reconnectBlockReason,
+	roomExpiresAt,
+	seatCandidates,
+	summarizeLobby,
+} from "./room-state.js";
+export {
+	buildCloseUpdate,
+	buildCodeAttemptUpdate,
+	buildJoinUpdate,
+	buildKickUpdate,
+	buildLockUpdate,
+	buildPresenceUpdate,
+	buildRoomCreateUpdate,
+	buildViewerUpdate,
+} from "./updates.js";
+export { createJoinQrDataUrl, createJoinQrSvg, joinUrlFor, projectorUrlFor, readQrFromImageData } from "./qr.js";
