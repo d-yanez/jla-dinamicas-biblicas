@@ -3,7 +3,7 @@ import { after, beforeEach, test } from "node:test";
 import { prepareRound } from "../../src/live/round/model.js";
 import { SERVER_TIMESTAMP } from "../../src/live/lobby/paths.js";
 import { buildJoinUpdate } from "../../src/live/lobby/updates.js";
-import { approvedSetup, closeAllSessions, createRoomFor, openHost, openSession, ownerGet, resetDatabase, snapshotHash, normalizeDenial } from "./helpers.mjs";
+import { approvedSetup, closeAllSessions, createRoomFor, openHost, openSession, ownerGet, resetDatabase, snapshotHash, normalizeDenial, claimRoom } from "./helpers.mjs";
 
 after(closeAllSessions);
 beforeEach(resetDatabase);
@@ -20,6 +20,7 @@ async function fixture(t) {
   const { roomId, board } = await createRoomFor(host, { setup });
   const player = await openSession();
   t.after(() => player.close());
+  await claimRoom(player.uid, roomId);
   await player.update(buildJoinUpdate({ roomId, uid: player.uid, seat: 0, alias: "Ana", avatar: "dove" }));
   return { host, player, roomId, board, setup };
 }

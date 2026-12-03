@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { after, beforeEach, test } from "node:test";
 
 import { CODE_ATTEMPT_COOLDOWN_MS, CODE_ATTEMPT_VALID_MS } from "../../src/live/lobby/paths.js";
+import { buildJoinUpdate } from "../../src/live/lobby/updates.js";
 import {
 	closeAllSessions,
 	closeSessions,
@@ -16,6 +17,7 @@ import {
 	openSession,
 	ownerGet,
 	ownerSet,
+	attemptCode,
 	resetDatabase,
 	ROOM_TTL_MS,
 	snapshotHash,
@@ -44,7 +46,7 @@ test("leer un código exige un intento aceptado para ese UID", async (t) => {
 	t.after(() => player.close());
 
 	await assert.rejects(() => player.get(`roomCodes/${code}`), (error) => error.code === "PERMISSION_DENIED");
-	await player.set(`codeAttempts/${player.uid}`, { ".sv": "timestamp" });
+	await attemptCode(player, code);
 	const record = await player.get(`roomCodes/${code}`);
 	assert.equal(typeof record.roomId, "string");
 });
@@ -87,6 +89,7 @@ test("el intento vence: uno viejo no habilita el código y uno fresco sí", asyn
 	const player = await openSession();
 	t.after(() => player.close());
 
+	await ownerSet(`codeClaims/${player.uid}`, code);
 	await ownerSet(`codeAttempts/${player.uid}`, Date.now() - CODE_ATTEMPT_VALID_MS - 1_000);
 	await assert.rejects(() => player.get(`roomCodes/${code}`), (error) => error.code === "PERMISSION_DENIED");
 	assert.equal(CODE_ATTEMPT_VALID_MS, 20_000);
@@ -146,7 +149,7 @@ test("el código de una sala vencida ya no resuelve", async (t) => {
 
 	const player = await openSession();
 	t.after(() => player.close());
-	await player.set(`codeAttempts/${player.uid}`, { ".sv": "timestamp" });
+	await attemptCode(player, expiredCode);
 	await assert.rejects(() => player.get(`roomCodes/${expiredCode}`), (error) => error.code === "PERMISSION_DENIED");
 });
 
@@ -154,9 +157,68 @@ test("el enfriamiento es por UID: dos jugadores prueban a la vez sin estorbarse"
 	const { code } = await freshRoom(t);
 	const players = await openPlayers(2);
 	t.after(() => closeSessions(players));
-	const results = await Promise.all(players.map((player) => player.set(`codeAttempts/${player.uid}`, { ".sv": "timestamp" })));
+	const results = await Promise.all(players.map((player) => attemptCode(player, code)));
 	assert.equal(results.length, 2);
 	for (const player of players) {
 		assert.equal(typeof (await player.get(`roomCodes/${code}`)).roomId, "string");
 	}
+});
+
+test("un intento de código no autoriza leer otro código válido", async (t) => {
+	const { host, code, roomId } = await freshRoom(t);
+	const other = await createRoomFor(host);
+	const player = await openSession();
+	t.after(() => player.close());
+	await attemptCode(player, code);
+	assert.equal((await player.get(`roomCodes/${code}`)).roomId, roomId);
+	const beforeAttempt = snapshotHash(await ownerGet(`codeAttempts/${player.uid}`));
+	const beforeRoom = snapshotHash(await ownerGet(`rooms/${other.roomId}`));
+
+	await assert.rejects(() => player.get(`roomCodes/${other.code}`), (error) => error.code === "PERMISSION_DENIED");
+	assert.equal(snapshotHash(await ownerGet(`codeAttempts/${player.uid}`)), beforeAttempt);
+	assert.equal(snapshotHash(await ownerGet(`rooms/${other.roomId}`)), beforeRoom);
+});
+
+test("un intento no autoriza metadatos de una sala distinta", async (t) => {
+	const { host, code } = await freshRoom(t);
+	const other = await createRoomFor(host);
+	const player = await openSession();
+	t.after(() => player.close());
+	await attemptCode(player, code);
+	assert.equal(typeof (await player.get(`roomCodes/${code}`)).roomId, "string");
+	const beforeAttempt = snapshotHash(await ownerGet(`codeAttempts/${player.uid}`));
+	const beforeRoom = snapshotHash(await ownerGet(`rooms/${other.roomId}`));
+
+	await assert.rejects(() => player.get(`rooms/${other.roomId}/meta`), (error) => error.code === "PERMISSION_DENIED");
+	assert.equal(snapshotHash(await ownerGet(`codeAttempts/${player.uid}`)), beforeAttempt);
+	assert.equal(snapshotHash(await ownerGet(`rooms/${other.roomId}`)), beforeRoom);
+});
+
+test("conocer el ID de sala sin probar el código no permite reclamar una butaca", async (t) => {
+	const { roomId } = await freshRoom(t);
+	const player = await openSession();
+	t.after(() => player.close());
+	const beforeRoom = snapshotHash(await ownerGet(`rooms/${roomId}`));
+	const update = buildJoinUpdate({ roomId, uid: player.uid, seat: 0, alias: "Ana", avatar: "dove" });
+
+	await assert.rejects(() => player.update(update), (error) => error.code === "PERMISSION_DENIED");
+	assert.equal(snapshotHash(await ownerGet(`rooms/${roomId}`)), beforeRoom);
+	assert.equal(await ownerGet(`codeAttempts/${player.uid}`), null);
+});
+
+test("el código reclamado sólo se fija junto a un intento nuevo y no se cambia después", async (t) => {
+	const { host, code } = await freshRoom(t);
+	const other = await createRoomFor(host);
+	const player = await openSession();
+	t.after(() => player.close());
+
+	await assert.rejects(() => player.set(`codeClaims/${player.uid}`, code), (error) => error.code === "PERMISSION_DENIED");
+	assert.equal(await ownerGet(`codeClaims/${player.uid}`), null);
+	await attemptCode(player, code);
+	await assert.rejects(() => player.set(`codeClaims/${player.uid}`, other.code), (error) => error.code === "PERMISSION_DENIED");
+	await assert.rejects(() => player.set(`codeClaims/${player.uid}`, "12a456"), (error) => error.code === "PERMISSION_DENIED");
+	await assert.rejects(() => player.remove(`codeClaims/${player.uid}`), (error) => error.code === "PERMISSION_DENIED");
+	assert.equal(await ownerGet(`codeClaims/${player.uid}`), code);
+	assert.equal(typeof (await player.get(`roomCodes/${code}`)).roomId, "string");
+	await assert.rejects(() => player.get(`roomCodes/${other.code}`), (error) => error.code === "PERMISSION_DENIED");
 });

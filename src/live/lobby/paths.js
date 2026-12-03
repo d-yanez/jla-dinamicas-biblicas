@@ -165,6 +165,11 @@ export function codeAttemptPath(uid) {
 	return `codeAttempts/${required(uid, UID_PATTERN, "el jugador")}`;
 }
 
+/** Código exacto que respalda el intento vigente: lectura, metadatos e ingreso quedan atados a él. */
+export function codeClaimPath(uid) {
+	return `codeClaims/${required(uid, UID_PATTERN, "el jugador")}`;
+}
+
 export function allowlistPath(uid) {
 	return `allowlist/${required(uid, UID_PATTERN, "el administrador")}`;
 }

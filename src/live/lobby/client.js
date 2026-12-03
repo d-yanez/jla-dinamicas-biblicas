@@ -227,10 +227,10 @@ export async function createLiveClient(options = {}) {
 		}
 	}
 
-	async function recordCodeAttempt() {
+	async function recordCodeAttempt(code) {
 		const uid = requireSession();
 		try {
-			await writeUpdate(buildCodeAttemptUpdate({ uid }));
+			await writeUpdate(buildCodeAttemptUpdate({ uid, code }));
 		} catch (error) {
 			if (isPermissionDenied(error)) {
 				throw new LiveError(LIVE_ERROR.codeCooldown, "Esperá un momento antes de probar otro código.", { cause: error });
@@ -249,7 +249,7 @@ export async function createLiveClient(options = {}) {
 		const valid = validateCode(code);
 		if (!valid.ok) throw new LiveError(LIVE_ERROR.invalidCode, valid.error);
 		requireSession();
-		if (recordAttempt) await recordCodeAttempt();
+		if (recordAttempt) await recordCodeAttempt(code);
 		let record;
 		try {
 			record = await readPath(roomCodePath(code));
