@@ -1,0 +1,573 @@
+// Cliente del lobby en vivo: adaptador fino sobre el SDK real de Firebase.
+//
+// El UID siempre sale de la sesión real del SDK (`auth.currentUser.uid`); ningún método
+// acepta un UID como argumento. El servidor vuelve a comprobarlo todo: las reglas de
+// `firebase/live/database.rules.json` son la autoridad y este cliente no las reemplaza.
+//
+// Modo: sólo emulador local. `createLiveClient` resuelve la configuración con
+// `resolveLiveConfig`, que falla cerrada fuera de loopback o del proyecto demo, e
+// inicializa Auth/Database contra el emulador de forma síncrona, antes de cualquier
+// `await` posterior.
+
+import { createId } from "../../core/ids.js";
+import { validateAvatar, validateCode, validateJoinInput, validateTitle } from "./alias.js";
+import { prepareBoardArtifact } from "./board.js";
+import { createCodeCandidates } from "./codes.js";
+import { assertEmulatorConfig, resolveLiveConfig } from "./config.js";
+import { LIVE_ERROR, LiveError, isPermissionDenied, toLiveError } from "./errors.js";
+import { loadLiveFirebase } from "./firebase.js";
+import {
+	CODE_COLLISION_RETRIES,
+	ROOM_STATUS,
+	SEAT_CAPACITY,
+	banPath,
+	codeAttemptPath,
+	connectionPath,
+	memberPath,
+	roomCodePath,
+	roomMetaPath,
+	seatsPath,
+} from "./paths.js";
+import {
+	countConnectedPlayers,
+	deriveRoster,
+	joinBlockReason,
+	reconnectBlockReason,
+	roomExpiresAt,
+	seatCandidates,
+	summarizeLobby,
+} from "./room-state.js";
+import {
+	buildCloseUpdate,
+	buildCodeAttemptUpdate,
+	buildJoinUpdate,
+	buildKickUpdate,
+	buildLockUpdate,
+	buildPresenceUpdate,
+	buildRoomCreateUpdate,
+	buildViewerUpdate,
+} from "./updates.js";
+
+const ROLE_PERSISTENCE = Object.freeze({
+	admin: "browserSessionPersistence",
+	player: "browserLocalPersistence",
+	viewer: "inMemoryPersistence",
+});
+
+function base64UrlEncode(text) {
+	const bytes = new TextEncoder().encode(text);
+	let binary = "";
+	for (const byte of bytes) binary += String.fromCharCode(byte);
+	return globalThis.btoa(binary).replace(/\+/gu, "-").replace(/\//gu, "_").replace(/=+$/u, "");
+}
+
+/**
+ * Credencial Google *falsa* para el emulador de Auth: un JWT sin firma que el emulador
+ * acepta y traduce a `sign_in_provider: "google.com"`. No sirve contra Firebase real y no
+ * se usa fuera de loopback.
+ */
+export function buildDemoGoogleIdToken({ subject, apiKey }) {
+	const nowSeconds = Math.floor(Date.now() / 1000);
+	const payload = {
+		iss: "https://accounts.google.com",
+		aud: apiKey,
+		sub: subject,
+		email: `${subject}@example.com`,
+		email_verified: true,
+		iat: nowSeconds,
+		exp: nowSeconds + 3600,
+	};
+	return `${base64UrlEncode(JSON.stringify({ alg: "none", typ: "JWT" }))}.${base64UrlEncode(JSON.stringify(payload))}.`;
+}
+
+function blockError(reason) {
+	if (reason === "locked") return new LiveError(LIVE_ERROR.roomLocked, "La sala está bloqueada: el administrador no acepta jugadores nuevos.");
+	if (reason === "cancelled") return new LiveError(LIVE_ERROR.roomClosed, "La sala está cerrada.");
+	if (reason === "expired") return new LiveError(LIVE_ERROR.roomExpired, "La sala venció (dura 24 horas).");
+	return new LiveError(LIVE_ERROR.codeNotFound, "No encontramos esa sala.");
+}
+
+// SDK namespaces stay isolated in tests; browser clients share a role-specific lease.
+const contextsBySdk = new WeakMap();
+
+/**
+ * Crea el cliente del lobby.
+ *
+ * `options`: `{ mode, hostname, projectId, role, instanceKey, firebase, randomUint32 }`.
+ * - `instanceKey`: optional explicit device/context key; default is stable per project/role.
+ * - `role`: `admin` (persistencia de sesión del navegador), `player` (persistencia local)
+ *   o `viewer` (sólo memoria).
+ * - `firebase`: módulos `{ app, auth, database }`. En el navegador se omite y se carga el
+ *   bundle local; en las pruebas se inyecta el SDK real.
+ */
+export async function createLiveClient(options = {}) {
+	const config = assertEmulatorConfig(options.config ?? resolveLiveConfig(options));
+	const firebase = options.firebase ?? (await loadLiveFirebase());
+	const role = options.role ?? "player";
+	const persistenceName = ROLE_PERSISTENCE[role];
+	if (!persistenceName) throw new LiveError(LIVE_ERROR.emulatorOnly, "Rol de lobby desconocido.");
+	if (!firebase?.app || !firebase?.auth || !firebase?.database) {
+		throw new LiveError(LIVE_ERROR.unavailable, "Faltan los módulos del SDK de Firebase.");
+	}
+
+	const instanceKey = options.instanceKey ?? "default";
+	if (typeof instanceKey !== "string" || !/^[A-Za-z0-9_-]{1,80}$/u.test(instanceKey)) {
+		throw new LiveError(LIVE_ERROR.emulatorOnly, "Identificador de instancia del lobby inválido.");
+	}
+	const appName = `jla-live-${config.projectId}-${role}-${instanceKey}`;
+	let contexts = contextsBySdk.get(firebase.app);
+	if (!contexts) {
+		contexts = new Map();
+		contextsBySdk.set(firebase.app, contexts);
+	}
+	let context = contexts.get(appName);
+	if (context?.closing) {
+		const closingContext = context;
+		await closingContext.closing;
+		context = contexts.get(appName);
+		if (context === closingContext) context = undefined;
+	}
+	if (!context) {
+		const app = firebase.app.initializeApp(
+			{ apiKey: config.apiKey, authDomain: config.authDomain, projectId: config.projectId, databaseURL: config.databaseURL },
+			appName,
+		);
+		try {
+			const auth = firebase.auth.initializeAuth(app, { persistence: firebase.auth[persistenceName] });
+			firebase.auth.connectAuthEmulator(auth, config.authEmulatorUrl, { disableWarnings: true });
+			const database = firebase.database.getDatabase(app);
+			firebase.database.connectDatabaseEmulator(database, config.databaseEmulator.host, config.databaseEmulator.port);
+			context = { app, auth, database, references: 0, closing: null };
+			contexts.set(appName, context);
+		} catch (error) {
+			try { await firebase.app.deleteApp(app); } catch (cleanupError) {
+				throw new AggregateError([error, cleanupError], "No se pudo iniciar ni liberar la instancia del lobby.");
+			}
+			throw error;
+		}
+	}
+	context.references += 1;
+	const { app, auth, database } = context;
+
+	const listeners = new Set();
+	const randomUint32 = options.randomUint32;
+	let disposed = false;
+
+	const requireSession = () => {
+		if (disposed) throw new LiveError(LIVE_ERROR.notSignedIn, "Este cliente del lobby ya está cerrado.");
+		const uid = auth.currentUser?.uid;
+		if (typeof uid !== "string" || uid.length === 0) {
+			throw new LiveError(LIVE_ERROR.notSignedIn, "Primero hay que iniciar la sesión del lobby.");
+		}
+		return uid;
+	};
+
+	const readPath = async (path) => {
+		const snapshot = await firebase.database.get(firebase.database.ref(database, path));
+		return snapshot.val();
+	};
+
+	const writeUpdate = async (payload) => {
+		await firebase.database.update(firebase.database.ref(database), payload);
+	};
+
+	/** Errores del adaptador con códigos estables del contrato (`LIVE_*`). */
+	const guarded = (run, fallbackCode, message) =>
+		Promise.resolve()
+			.then(run)
+			.catch((error) => {
+				throw toLiveError(error, fallbackCode, message);
+			});
+
+	const subscribePath = (path, onValue, onError) => {
+		const reference = firebase.database.ref(database, path);
+		const unsubscribe = firebase.database.onValue(
+			reference,
+			(snapshot) => {
+				if (!disposed) onValue(snapshot.val());
+			},
+			(error) => {
+				if (!disposed && onError) onError(toLiveError(error));
+			},
+		);
+		listeners.add(unsubscribe);
+		return () => {
+			listeners.delete(unsubscribe);
+			unsubscribe();
+		};
+	};
+
+	async function signInHost({ subject = "jla-demo-host" } = {}) {
+		const token = buildDemoGoogleIdToken({ subject, apiKey: config.apiKey });
+		const credential = firebase.auth.GoogleAuthProvider.credential(token, "demo-access-token");
+		const result = await firebase.auth.signInWithCredential(auth, credential);
+		return { uid: result.user.uid, provider: "google.com" };
+	}
+
+	async function signInPlayer() {
+		const result = await firebase.auth.signInAnonymously(auth);
+		return { uid: result.user.uid, provider: "anonymous" };
+	}
+
+	/** Espectador: identidad anónima aparte, sólo en memoria, sin sesión de administrador. */
+	async function signInViewer() {
+		const result = await firebase.auth.signInAnonymously(auth);
+		return { uid: result.user.uid, provider: "anonymous" };
+	}
+
+	async function isAllowlisted() {
+		const uid = requireSession();
+		try {
+			return (await readPath(`allowlist/${uid}`)) === true;
+		} catch {
+			return false;
+		}
+	}
+
+	async function recordCodeAttempt() {
+		const uid = requireSession();
+		try {
+			await writeUpdate(buildCodeAttemptUpdate({ uid }));
+		} catch (error) {
+			if (isPermissionDenied(error)) {
+				throw new LiveError(LIVE_ERROR.codeCooldown, "Esperá un momento antes de probar otro código.", { cause: error });
+			}
+			throw toLiveError(error, LIVE_ERROR.unavailable, "No se pudo registrar el intento de código.");
+		}
+		return true;
+	}
+
+	/**
+	 * Busca un código exacto. Registra (por defecto) el intento aceptado que la regla del
+	 * servidor exige y aplica el enfriamiento de 2 segundos por UID. No enumera códigos:
+	 * sólo se lee el nodo del código exacto.
+	 */
+	async function lookupCode(code, { recordAttempt = true } = {}) {
+		const valid = validateCode(code);
+		if (!valid.ok) throw new LiveError(LIVE_ERROR.invalidCode, valid.error);
+		requireSession();
+		if (recordAttempt) await recordCodeAttempt();
+		let record;
+		try {
+			record = await readPath(roomCodePath(code));
+		} catch (error) {
+			if (isPermissionDenied(error)) {
+				throw new LiveError(LIVE_ERROR.codeNotFound, "Código incorrecto, vencido o sala cerrada.", { cause: error });
+			}
+			throw toLiveError(error, LIVE_ERROR.unavailable, "No se pudo leer el código.");
+		}
+		if (!record || typeof record.roomId !== "string") {
+			throw new LiveError(LIVE_ERROR.codeNotFound, "Código incorrecto, vencido o sala cerrada.");
+		}
+		const meta = await readPath(roomMetaPath(record.roomId));
+		const now = Date.now();
+		return {
+			code,
+			roomId: record.roomId,
+			meta,
+			status: meta?.status,
+			locked: meta?.locked === true,
+			expiresAt: roomExpiresAt(meta) ?? null,
+			expired: joinBlockReason(meta, now) === "expired",
+			blockedReason: joinBlockReason(meta, now),
+		};
+	}
+
+	/**
+	 * Crea la sala con el tablero aprobado: sala, tablero y código en una sola escritura.
+	 * Si el código ya está tomado, el servidor rechaza todo y se reintenta con otro código
+	 * (acotado). Nunca queda una sala a medio crear.
+	 */
+	async function createRoom({ setup, title } = {}) {
+		const uid = requireSession();
+		const prepared = prepareBoardArtifact(setup);
+		if (!prepared.ok) throw new LiveError(LIVE_ERROR.noApprovedBoard, prepared.error);
+		const validTitle = validateTitle(title);
+		if (!validTitle.ok) throw new LiveError(LIVE_ERROR.invalidTitle, validTitle.error);
+		if (!(await isAllowlisted())) {
+			throw new LiveError(LIVE_ERROR.notHost, "Esta sesión no está habilitada como administrador de salas.");
+		}
+		const codes = createCodeCandidates(CODE_COLLISION_RETRIES, randomUint32);
+		let lastError;
+		for (const code of codes) {
+			const roomId = createId();
+			try {
+				await writeUpdate(
+					buildRoomCreateUpdate({ roomId, code, title: validTitle.title, hostUid: uid, board: prepared.board }),
+				);
+			} catch (error) {
+				lastError = error;
+				if (!isPermissionDenied(error)) {
+					throw toLiveError(error, LIVE_ERROR.createFailed, "No se pudo crear la sala.");
+				}
+				continue;
+			}
+			// Verificación posterior: sólo hojas que el anfitrión puede leer. El código
+			// no se relee porque su lectura está detrás de la puerta del intento; la
+			// reciprocidad sala↔código la garantiza el servidor en la misma escritura.
+			const meta = await readPath(roomMetaPath(roomId));
+			if (meta?.code !== code || meta?.roomId !== roomId) {
+				throw new LiveError(LIVE_ERROR.createFailed, "La sala se creó sin un código válido.");
+			}
+			return { roomId, code, meta };
+		}
+		throw new LiveError(LIVE_ERROR.createFailed, "No se pudo reservar un código libre. Probá de nuevo.", { cause: lastError });
+	}
+
+	async function readOwnMember(roomId) {
+		const uid = requireSession();
+		try {
+			return await readPath(memberPath(roomId, uid));
+		} catch {
+			return null;
+		}
+	}
+
+	/**
+	 * Ingreso como jugador. Valida alias/avatar antes de escribir, busca el código (con su
+	 * intento aceptado), y reclama butaca + membresía en una escritura atómica. Si otra
+	 * persona tomó la butaca, reintenta con la siguiente (acotado) y, al final, relee su
+	 * propia membresía para no duplicar un ingreso que sí ocurrió.
+	 */
+	async function joinRoom({ code, alias, avatar } = {}) {
+		const uid = requireSession();
+		const input = validateJoinInput({ alias, avatar });
+		if (!input.ok) {
+			const isAvatar = validateAvatar(avatar).ok === false;
+			throw new LiveError(isAvatar ? LIVE_ERROR.invalidAvatar : LIVE_ERROR.invalidAlias, input.error);
+		}
+		const found = await lookupCode(code);
+		const existing = await readOwnMember(found.roomId);
+		if (await readOwnBan(found.roomId)) throw new LiveError(LIVE_ERROR.banned, "El administrador te sacó de esta sala.");
+		if (existing) {
+			const reason = reconnectBlockReason(found.meta, Date.now());
+			if (reason) throw blockError(reason);
+			return { roomId: found.roomId, uid, seat: Number(existing.seat), member: existing, reconciled: true };
+		}
+		if (found.blockedReason) throw blockError(found.blockedReason);
+
+		// Se recorren las 30 butacas (en orden circular desde una al azar): con una sola
+		// butaca libre, un intento acotado a menos butacas podría declarar "sala llena" sin
+		// serlo. El servidor sigue decidiendo cada intento.
+		const candidateSeats = seatCandidates(undefined, SEAT_CAPACITY);
+		for (const seat of candidateSeats) {
+			try {
+				await writeUpdate(buildJoinUpdate({ roomId: found.roomId, uid, seat, alias: input.alias, avatar: input.avatar }));
+			} catch (error) {
+				if (isPermissionDenied(error)) continue;
+				throw toLiveError(error, LIVE_ERROR.joinFailed, "No se pudo entrar a la sala.");
+			}
+			const member = await readOwnMember(found.roomId);
+			return { roomId: found.roomId, uid, seat: Number(member?.seat ?? seat), member };
+		}
+
+		// Ninguna butaca: puede ser sala llena, bloqueada, expulsión o un ingreso que ya
+		// ocurrió. La relectura de la membresía propia evita duplicar un ingreso exitoso.
+		const member = await readOwnMember(found.roomId);
+		const ban = await readOwnBan(found.roomId);
+		if (ban) throw new LiveError(LIVE_ERROR.banned, "El administrador te sacó de esta sala.");
+		const meta = await readPath(roomMetaPath(found.roomId)).catch(() => null);
+		const reason = member ? reconnectBlockReason(meta, Date.now()) : joinBlockReason(meta, Date.now());
+		if (reason) throw blockError(reason);
+		if (member) return { roomId: found.roomId, uid, seat: Number(member.seat), member, reconciled: true };
+		throw new LiveError(LIVE_ERROR.roomFull, `La sala está completa (${SEAT_CAPACITY} jugadores).`);
+	}
+
+	async function joinViewer({ code } = {}) {
+		const uid = requireSession();
+		const found = await lookupCode(code);
+		const now = Date.now();
+		if (found.meta?.status !== ROOM_STATUS.lobby) throw blockError("cancelled");
+		if (joinBlockReason(found.meta, now) === "expired") throw blockError("expired");
+		await guarded(
+			() => writeUpdate(buildViewerUpdate({ roomId: found.roomId, uid })),
+			LIVE_ERROR.permissionDenied,
+			"No se pudo registrar al espectador en la sala.",
+		);
+		return { roomId: found.roomId, uid, role: "viewer" };
+	}
+
+	/**
+	 * Presencia: registra el `onDisconnect` de esta conexión y recién después se marca
+	 * online. Sólo se escribe la conexión propia.
+	 */
+	async function registerPresence(roomId, { connectionId } = {}) {
+		const uid = requireSession();
+		const connId = connectionId ?? createId();
+		const reference = firebase.database.ref(database, connectionPath(roomId, uid, connId));
+		const onDisconnect = firebase.database.onDisconnect(reference);
+		await guarded(() => onDisconnect.remove(), LIVE_ERROR.permissionDenied, "No se pudo preparar la desconexión.");
+		await guarded(
+			() => writeUpdate(buildPresenceUpdate({ roomId, uid, connectionId: connId })),
+			LIVE_ERROR.permissionDenied,
+			"No se pudo marcar la presencia en la sala.",
+		);
+		return {
+			connectionId: connId,
+			async clear() {
+				try {
+					await onDisconnect.cancel();
+				} catch {
+					// El `onDisconnect` ya no existe: no hay nada que cancelar.
+				}
+				await firebase.database.remove(reference);
+			},
+		};
+	}
+
+	async function setLocked(roomId, locked) {
+		requireSession();
+		await guarded(() => writeUpdate(buildLockUpdate({ roomId, locked })), LIVE_ERROR.permissionDenied, "No se pudo cambiar el candado.");
+		return { roomId, locked };
+	}
+
+	async function close(roomId) {
+		requireSession();
+		await guarded(() => writeUpdate(buildCloseUpdate({ roomId })), LIVE_ERROR.permissionDenied, "No se pudo cerrar la sala.");
+		return { roomId, status: ROOM_STATUS.cancelled };
+	}
+
+	/**
+	 * Expulsión: busca la butaca de esa membresía y escribe expulsión + butaca liberada +
+	 * membresía borrada en una sola operación. La expulsión vale para este UID en esta
+	 * sala; un UID anónimo nuevo no queda cubierto (limitación documentada).
+	 */
+	async function kick(roomId, targetUid) {
+		const uid = requireSession();
+		const seats =
+			(await guarded(() => readPath(seatsPath(roomId)), LIVE_ERROR.permissionDenied, "No se pudo leer la lista de butacas.")) ?? {};
+		const entry = Object.entries(seats).find(([, value]) => value?.uid === targetUid);
+		if (!entry) throw new LiveError(LIVE_ERROR.notAMember, "Ese jugador ya no está en la sala.");
+		await guarded(
+			() => writeUpdate(buildKickUpdate({ roomId, uid: targetUid, seat: entry[0], hostUid: uid })),
+			LIVE_ERROR.permissionDenied,
+			"No se pudo expulsar al jugador.",
+		);
+		return { roomId, uid: targetUid, seat: Number(entry[0]) };
+	}
+
+	/**
+	 * Estado público de la sala: metadatos, lista y presencia. Tres listeners acotados,
+	 * ninguno sobre la raíz ni sobre el tablero privado.
+	 */
+	function subscribeLobby(roomId, onValue, onError) {
+		const state = { meta: null, members: null, presence: null };
+		const emit = () => {
+			onValue({
+				...summarizeLobby({ ...state, nowMs: Date.now() }),
+				roster: deriveRoster(state.members),
+				connectedCount: countConnectedPlayers(state.members, state.presence),
+			});
+		};
+		const stops = [
+			subscribePath(roomMetaPath(roomId), (value) => {
+				state.meta = value;
+				emit();
+			}, onError),
+			subscribePath(`rooms/${roomId}/members`, (value) => {
+				state.members = value;
+				emit();
+			}, onError),
+			subscribePath(`rooms/${roomId}/presence`, (value) => {
+				state.presence = value;
+				emit();
+			}, onError),
+		];
+		return () => {
+			for (const stop of stops) stop();
+		};
+	}
+
+	/** Transport metadata only: no room, board or database-root listener. */
+	function subscribeConnectionState(onValue, onError) {
+		return subscribePath(".info/connected", (connected) => onValue(connected === true), onError);
+	}
+
+	function subscribeOwnMember(roomId, onValue, onError) {
+		requireSession();
+		return subscribePath(memberPath(roomId, requireSession()), onValue, onError);
+	}
+
+	function subscribePresence(roomId, onValue, onError) {
+		return subscribePath(`rooms/${roomId}/presence`, onValue, onError);
+	}
+
+	/** Detecta si esta sesión fue expulsada (su propia expulsión es legible). */
+	async function readOwnBan(roomId) {
+		const uid = requireSession();
+		try {
+			return (await readPath(banPath(roomId, uid))) ?? null;
+		} catch {
+			return null;
+		}
+	}
+
+	async function restoreMembership(roomId) {
+		requireSession();
+		const meta = await readPath(roomMetaPath(roomId));
+		if (await readOwnBan(roomId)) throw new LiveError(LIVE_ERROR.banned, "El administrador te sacó de esta sala.");
+		const reason = reconnectBlockReason(meta, Date.now());
+		if (reason) throw blockError(reason);
+		const member = await readOwnMember(roomId);
+		if (!member) throw new LiveError(LIVE_ERROR.notAMember, "Esta sesión no tiene una butaca en la sala.");
+		await registerPresence(roomId);
+		return member;
+	}
+
+	async function dispose() {
+		if (disposed) return;
+		disposed = true;
+		for (const stop of [...listeners]) stop();
+		listeners.clear();
+		context.references -= 1;
+		if (context.references > 0) return;
+		context.closing = (async () => {
+			try { firebase.database.goOffline(database); } catch {
+				// The transport may already be offline; app deletion still runs.
+			}
+			await firebase.app.deleteApp(app);
+		})();
+		await context.closing;
+		if (contexts.get(appName) === context) contexts.delete(appName);
+	}
+
+	return {
+		config,
+		role,
+		// Tras `dispose()` el cliente está inactivo, sin importar qué conserve el almacenamiento
+		// de Auth: no se cierra la sesión persistida (la identidad del jugador se conserva).
+		uid: () => (disposed ? null : (auth.currentUser?.uid ?? "")),
+		isSignedIn: () => (disposed ? false : Boolean(auth.currentUser?.uid)),
+		isAllowlisted,
+		signInHost,
+		signInPlayer,
+		signInViewer,
+		recordCodeAttempt,
+		lookupCode,
+		createRoom,
+		joinRoom,
+		joinViewer,
+		registerPresence,
+		setLocked,
+		close,
+		kick,
+		readOwnMember,
+		readOwnBan,
+		resumeMembership: restoreMembership,
+		subscribeLobby,
+		subscribeConnectionState,
+		subscribeOwnMember,
+		subscribePresence,
+		dispose,
+	};
+}
+
+/**
+ * Reingreso de un miembro existente: relee su membresía y se vuelve a marcar presente.
+ * El bloqueo de la sala no lo expulsa; una sala cerrada o vencida sí.
+ */
+export async function resumeMembership(client, roomId) {
+	return client.resumeMembership(roomId);
+}
+
+export { reconnectBlockReason };
