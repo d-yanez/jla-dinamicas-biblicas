@@ -1,0 +1,6 @@
+# Emulator logs are local diagnostics and are never part of the app.
+database-debug.log
+firebase-debug.log
+firebase-debug.*.log
+ui-debug.log
+node_modules/
