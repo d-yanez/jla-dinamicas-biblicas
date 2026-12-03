@@ -25,7 +25,7 @@ import {
 	parseRecoveryFile,
 	recoveryFileName,
 } from "./core/recovery.js";
-import { parseRoute, shouldLockOnNavigation } from "./core/router.js";
+import { parseRoute, shouldLockOnNavigation, toHash } from "./core/router.js";
 import { readStoredLiveSetup, writeStoredLiveSetup } from "./core/sopa-live-storage.js";
 import { renderAdmin } from "./ui/admin.js";
 import { renderEmptyState, renderError, renderFooter, renderGear, renderHeader } from "./ui/common.js";
@@ -52,6 +52,7 @@ let renderToken = 0;
 let lastRenderedRouteKey = "";
 let lastRoute;
 let firstRender = true;
+let mountedMain;
 // Bumped on every navigation and every explicit lock. Asynchronous PIN verification
 // captures it so a completion from a previous visit can never unlock a later one.
 let navigationGeneration = 0;
@@ -312,6 +313,11 @@ function buildSopaLiveSetup() {
 			warnings: loaded.warnings ?? [],
 			storageError: loaded.error ?? "",
 			onSave: (setup) => writeStoredLiveSetup(setup),
+			onLaunch: async (setup) => {
+				const saved = writeStoredLiveSetup(setup);
+				if (!saved.ok) throw new Error(`No se pudo guardar el tablero aprobado: ${saved.error}`);
+				location.hash = toHash({ name: "liveAdmin", params: { code: "", mode: "emulator" } });
+			},
 		}),
 	);
 }
@@ -339,6 +345,14 @@ async function buildMain(route) {
 	}
 	if (route.name === "admin") return buildAdmin(route);
 	if (route.name === "sopaMultiplayer") return buildSopaLiveSetup();
+	if (["liveAdmin", "livePlayer", "liveProjector"].includes(route.name)) {
+		const { renderLobbyScreen } = await import("./live/lobby-screen.js");
+		const roles = { liveAdmin: "admin", livePlayer: "player", liveProjector: "viewer" };
+		return renderLobbyScreen({
+			role: roles[route.name], params: route.params,
+			setup: route.name === "liveAdmin" ? readStoredLiveSetup().state : undefined,
+		});
+	}
 	return el(
 		"main",
 		{ class: "page", id: "contenido", tabindex: "-1" },
@@ -354,18 +368,29 @@ export async function render() {
 	const token = (renderToken += 1);
 	const route = parseRoute(location.hash);
 	const key = routeKey(route);
+	const previous = mountedMain;
+	mountedMain = undefined;
+	let cleanupWarning = "";
+	try { await previous?.dispose?.(); } catch {
+		cleanupWarning = "No se pudo confirmar el cierre de la conexión local anterior. La pantalla clásica sigue disponible.";
+	}
+	if (token !== renderToken) return;
 	let main;
 	try {
 		main = await buildMain(route);
 	} catch (error) {
 		main = el("main", { class: "page", id: "contenido", tabindex: "-1" }, renderError(error?.message ?? "Ocurrió un error inesperado."));
 	}
-	if (token !== renderToken) return;
+	if (token !== renderToken || !appRoot()) {
+		try { await main.dispose?.(); } catch { console.error("No se pudo liberar una vista Live descartada."); }
+		return;
+	}
 	const root = appRoot();
-	if (!root) return;
+	if (cleanupWarning) main.prepend(el("p", { class: "notice notice--warn", role: "alert" }, cleanupWarning));
 	const nodes = [renderHeader(), main, renderFooter(state.version)];
-	if (route.name !== "admin") nodes.push(renderGear());
+	if (route.name !== "admin" && route.name !== "liveProjector") nodes.push(renderGear());
 	root.replaceChildren(...nodes);
+	mountedMain = main;
 	// The play screen hides the site footer and the admin gear: it is the audience view.
 	document.documentElement.dataset.mode = main.classList?.contains("play") ? "play" : "";
 	if (!firstRender && key !== lastRenderedRouteKey) main.focus({ preventScroll: true });
