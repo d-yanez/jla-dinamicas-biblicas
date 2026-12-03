@@ -2,9 +2,15 @@
 import { createLobbyView } from "../ui/live-lobby.js";
 import { toHash } from "../core/router.js";
 import {
-	createLiveClient, createJoinQrDataUrl, joinUrlFor, projectorUrlFor,
-	prepareBoardArtifact, resolveLiveConfig, isRoomId, buildRankingCsv, LIVE_ERROR, LIVE_DEMO_PROJECT_ID,
+	createLiveClient, createJoinQrDataUrl, hostAllowlistMessage, joinUrlFor, projectorUrlFor,
+	prepareBoardArtifact, resolveLiveMode, isRoomId, buildRankingCsv, LIVE_ERROR,
 } from "./lobby/index.js";
+
+/** Ruta base de la página (la del sitio publicado incluye la barra final). */
+function pageBasePath() {
+	const path = globalThis.location?.pathname ?? "/";
+	return path.endsWith("/") ? path : path.replace(/[^/]*$/u, "");
+}
 
 export function renderLobbyScreen({ role, params, setup }) {
 	let client;
@@ -134,7 +140,11 @@ export function renderLobbyScreen({ role, params, setup }) {
 
 	async function getClient() {
 		if (!pendingClient) pendingClient = createLiveClient({
-			mode: params.mode, hostname: location.hostname, projectId: LIVE_DEMO_PROJECT_ID, role,
+			mode: params.mode,
+			hostname: location.hostname,
+			origin: location.origin,
+			basePath: pageBasePath(),
+			role,
 		}).then(async (created) => {
 			if (disposed) { await created.dispose(); throw new Error("La pantalla ya fue cerrada."); }
 			client = created;
@@ -290,7 +300,10 @@ export function renderLobbyScreen({ role, params, setup }) {
 		await created.signInHost();
 		if (!alive()) return;
 		watchConnection();
-		if (!(await created.isAllowlisted())) throw new Error("La cuenta demo no está habilitada. Ejecutá node scripts/seed-live-lobby-emulators.mjs en tu entorno local y volvé a intentar.");
+		if (!(await created.isAllowlisted())) {
+			// Sin lista de anfitriones: el mensaje trae el UID y el paso manual del dueño.
+			throw new Error(hostAllowlistMessage({ mode: created.config.mode, uid: created.uid() }));
+		}
 		if (!alive()) return;
 		if (params.code) {
 			const found = await created.lookupCode(params.code);
@@ -360,10 +373,14 @@ export function renderLobbyScreen({ role, params, setup }) {
 		stops.clear();
 		await client?.dispose();
 	};
+	let liveConfig;
 	try {
-		resolveLiveConfig({ mode: params.mode, hostname: location.hostname, projectId: LIVE_DEMO_PROJECT_ID });
-		if (role === "admin") view.say("Usá la cuenta de prueba autorizada del emulador; no es un acceso a producción.");
-		else queueMicrotask(() => { void run(role === "viewer" ? startViewer : startPlayer); });
+		liveConfig = resolveLiveMode({ mode: params.mode, hostname: location.hostname, origin: location.origin, basePath: pageBasePath() });
+		if (role === "admin") {
+			view.say(liveConfig.mode === "publico"
+				? "Entrá con tu cuenta de Google autorizada. Sólo las cuentas de la lista de anfitriones pueden crear salas."
+				: "Usá la cuenta de prueba autorizada del emulador; no es un acceso a producción.");
+		} else queueMicrotask(() => { void run(role === "viewer" ? startViewer : startPlayer); });
 	} catch (error) { block(error.message); }
 	return view.root;
 }
