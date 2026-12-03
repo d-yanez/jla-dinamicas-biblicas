@@ -5,7 +5,7 @@
 //   proyecto, si está instalado). No instala nada, no usa npx y no cae a producción.
 // - Sólo levanta `auth` y `database` en los puertos documentados (9299 / 9200 / 9400) del
 //   proyecto demo `demo-jla-live-lobby`.
-// - Los cinco archivos comparten el mismo namespace de base de datos y cada uno limpia la
+// - Los archivos comparten el mismo namespace de base de datos y cada uno limpia la
 //   base antes de cada prueba, así que se ejecutan **de a uno** (`--test-concurrency=1`).
 //   En paralelo se pisarían la lista blanca y las salas entre archivos.
 // - Cada prueba tiene un límite finito (`--test-timeout`). Al vencer, la prueba FALLA: no
