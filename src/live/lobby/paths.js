@@ -1,0 +1,180 @@
+// Data paths for the live lobby, and the constants the server rules enforce.
+//
+// Everything here is pure: building a path never touches the network, and an invalid
+// key throws before any write is attempted. The Realtime Database rules in
+// `firebase/live/database.rules.json` repeat these constants; a change here that is not
+// mirrored there is rejected by the server, never trusted by the client.
+
+/** Schema markers written by the client and validated by the rules. */
+export const LIVE_SCHEMA = Object.freeze({
+	room: "jla.live.room.v1",
+	board: "jla.live.board.v1",
+	code: "jla.live.code.v1",
+	seat: "jla.live.seat.v1",
+	member: "jla.live.member.v1",
+	viewer: "jla.live.viewer.v1",
+	presence: "jla.live.presence.v1",
+	ban: "jla.live.ban.v1",
+});
+
+/** Fixed admission table: thirty player seats, numbered 0..29. */
+export const SEAT_CAPACITY = 30;
+
+/** Logical room/code lifetime. The rules compare `now` against the server `createdAt`. */
+export const ROOM_TTL_MS = 24 * 60 * 60 * 1000;
+
+/** Minimum wait between two accepted code attempts for the same UID. */
+export const CODE_ATTEMPT_COOLDOWN_MS = 2_000;
+
+/** How long one accepted code attempt stays usable for a lookup. */
+export const CODE_ATTEMPT_VALID_MS = 20_000;
+
+/** Bounded retries when another player takes the seat we tried. */
+export const JOIN_ATTEMPTS = 12;
+
+/** Bounded retries when a generated six-digit code already points at another room. */
+export const CODE_COLLISION_RETRIES = 5;
+
+/** Room lifecycle states used in this phase. Rounds and scores do not exist yet. */
+export const ROOM_STATUS = Object.freeze({
+	lobby: "LOBBY",
+	cancelled: "GAME_CANCELLED",
+});
+
+/** The twelve avatars the lobby accepts. The ids are stable, the glyph is a theme detail. */
+export const AVATAR_IDS = Object.freeze([
+	"dove",
+	"cross",
+	"fire",
+	"sheep",
+	"lion",
+	"bible",
+	"crown",
+	"fish",
+	"olive",
+	"anchor",
+	"light",
+	"heart",
+]);
+
+/** Realtime Database server timestamp placeholder. The server replaces it, never the client. */
+export const SERVER_TIMESTAMP = Object.freeze({ ".sv": "timestamp" });
+
+const ROOM_ID_PATTERN = /^[A-Za-z0-9-]{8,64}$/;
+const UID_PATTERN = /^[A-Za-z0-9_-]{1,128}$/;
+const CODE_PATTERN = /^[0-9]{6}$/;
+const CONNECTION_ID_PATTERN = /^[A-Za-z0-9_-]{8,64}$/;
+const SEAT_PATTERN = /^(?:[0-9]|[12][0-9])$/;
+
+export function isRoomId(value) {
+	return typeof value === "string" && ROOM_ID_PATTERN.test(value);
+}
+
+export function isUid(value) {
+	return typeof value === "string" && UID_PATTERN.test(value);
+}
+
+export function isCode(value) {
+	return typeof value === "string" && CODE_PATTERN.test(value);
+}
+
+export function isConnectionId(value) {
+	return typeof value === "string" && CONNECTION_ID_PATTERN.test(value);
+}
+
+export function isSeat(value) {
+	return typeof value === "string" ? SEAT_PATTERN.test(value) : Number.isInteger(value) && value >= 0 && value < SEAT_CAPACITY;
+}
+
+function required(value, pattern, label) {
+	if (typeof value === "number" && label === "seat") value = String(value);
+	if (typeof value !== "string" || !pattern.test(value)) {
+		throw new TypeError(`Identificador inválido para ${label}.`);
+	}
+	return value;
+}
+
+/** Root of one room. Never writable as a whole: the rules grant exact leaves only. */
+export function roomPath(roomId) {
+	return `rooms/${required(roomId, ROOM_ID_PATTERN, "la sala")}`;
+}
+
+export function roomMetaPath(roomId, field) {
+	const base = `${roomPath(roomId)}/meta`;
+	return field === undefined ? base : `${base}/${required(field, /^[A-Za-z]{2,16}$/, "el campo de la sala")}`;
+}
+
+export function boardPath(roomId, field) {
+	const base = `${roomPath(roomId)}/board`;
+	return field === undefined ? base : `${base}/${required(field, /^[A-Za-z]{2,16}$/, "el campo del tablero")}`;
+}
+
+export function seatsPath(roomId) {
+	return `${roomPath(roomId)}/seats`;
+}
+
+export function seatPath(roomId, seat, field) {
+	const base = `${seatsPath(roomId)}/${required(seat, SEAT_PATTERN, "la butaca")}`;
+	return field === undefined ? base : `${base}/${required(field, /^[A-Za-z]{2,16}$/, "el campo de la butaca")}`;
+}
+
+export function membersPath(roomId) {
+	return `${roomPath(roomId)}/members`;
+}
+
+export function memberPath(roomId, uid, field) {
+	const base = `${membersPath(roomId)}/${required(uid, UID_PATTERN, "el jugador")}`;
+	return field === undefined ? base : `${base}/${required(field, /^[A-Za-z]{2,16}$/, "el campo del jugador")}`;
+}
+
+export function viewersPath(roomId) {
+	return `${roomPath(roomId)}/viewers`;
+}
+
+export function viewerPath(roomId, uid, field) {
+	const base = `${viewersPath(roomId)}/${required(uid, UID_PATTERN, "el espectador")}`;
+	return field === undefined ? base : `${base}/${required(field, /^[A-Za-z]{2,16}$/, "el campo del espectador")}`;
+}
+
+export function presencePath(roomId) {
+	return `${roomPath(roomId)}/presence`;
+}
+
+export function connectionPath(roomId, uid, connectionId) {
+	return `${presencePath(roomId)}/${required(uid, UID_PATTERN, "el jugador")}/connections/${required(
+		connectionId,
+		CONNECTION_ID_PATTERN,
+		"la conexión",
+	)}`;
+}
+
+export function bansPath(roomId) {
+	return `${roomPath(roomId)}/bans`;
+}
+
+export function banPath(roomId, uid, field) {
+	const base = `${bansPath(roomId)}/${required(uid, UID_PATTERN, "el jugador expulsado")}`;
+	return field === undefined ? base : `${base}/${required(field, /^[A-Za-z]{2,16}$/, "el campo de la expulsión")}`;
+}
+
+export function roomCodePath(code) {
+	return `roomCodes/${required(code, CODE_PATTERN, "el código")}`;
+}
+
+export function codeAttemptPath(uid) {
+	return `codeAttempts/${required(uid, UID_PATTERN, "el jugador")}`;
+}
+
+export function allowlistPath(uid) {
+	return `allowlist/${required(uid, UID_PATTERN, "el administrador")}`;
+}
+
+/** Field lists are shared by the payload builders and the tests. */
+export const ROOM_FIELDS = Object.freeze(["schema", "roomId", "code", "title", "hostUid", "createdAt", "ttlMs", "status", "locked", "capacity"]);
+export const BOARD_FIELDS = Object.freeze(["schema", "size", "wordCount", "difficulty", "seed", "grid", "placements"]);
+export const CODE_FIELDS = Object.freeze(["schema", "code", "roomId", "hostUid", "createdAt", "ttlMs"]);
+export const SEAT_FIELDS = Object.freeze(["uid", "alias", "avatar", "joinedAt", "schema"]);
+export const MEMBER_FIELDS = Object.freeze(["uid", "alias", "avatar", "seat", "joinedAt", "schema", "role"]);
+export const VIEWER_FIELDS = Object.freeze(["uid", "since", "schema", "role"]);
+export const PRESENCE_FIELDS = Object.freeze(["id", "at", "schema"]);
+export const BAN_FIELDS = Object.freeze(["uid", "at", "by", "schema"]);
