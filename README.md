@@ -72,7 +72,7 @@ Qué cubre la verificación de navegador: portada y tarjetas, `Jugar` sin activi
 
 ## Configurador local de tableros (preparación multijugador)
 
-La portada de la sopa suma un acceso secundario, **Configurar tablero local**, en la ruta exacta `#/juego/sopa/multijugador`. Es una pantalla **preparatoria y local**: sirve para dejar listo el set de diez palabras y el tablero antes de encarar el multijugador. **No** crea salas, **no** conecta jugadores, **no** muestra códigos QR y **no** usa Firebase todavía.
+La portada de la sopa suma un acceso secundario, **Configurar tablero local**, en la ruta exacta `#/juego/sopa/multijugador`. Esta pantalla prepara y guarda localmente diez palabras y el tablero aprobado, sin usar Firebase durante la configuración. Su botón **Continuar: crear sala de prueba** abre una pantalla separada: allí se puede crear una sala, conectar jugadores y mostrar un QR **sólo contra los emuladores locales** (ver «Lobby multijugador local»). La base real permanece bloqueada.
 
 - **Diez palabras editables**: por defecto trae `FE, CRUZ, PODER, CRISTO, GRACIA, PECADO, JUSTICIA, EVANGELIO, SALVACIÓN, RECONCILIACIÓN` (las del mockup) y las diez se pueden reemplazar. Los acentos se guardan para mostrar y la cuadrícula ubica la forma sin tildes. Cada palabra acepta hasta 20 letras, tiene que ser una sola palabra de letras (sin números, espacios ni signos) y no puede repetirse una vez normalizada.
 - **Dificultad por direcciones**: **Fácil** ubica solo hacia la derecha (→) y hacia abajo (↓); **Medio** agrega las dos diagonales hacia abajo (↘ y ↙); **Difícil** habilita las ocho direcciones, incluidas las inversas. La pantalla muestra las flechas de cada nivel.
@@ -83,13 +83,13 @@ La portada de la sopa suma un acceso secundario, **Configurar tablero local**, e
 
 > Las letras de relleno pueden formar la misma palabra por casualidad. La vista de solución muestra la ubicación que la app colocó a propósito; una coincidencia accidental no es una segunda ubicación válida.
 
-### Preparación de Firebase (todavía sin conexión multijugador)
+### Firebase real (todavía sin conexión multijugador de producción)
 
 El proyecto independiente `jla-dinamicas-biblicas` ya tiene **Firebase habilitado**, la app web **JLA Live** registrada y facturación verificada como **deshabilitada** (Spark). El primer intento de incorporación falló con `401 UNAUTHENTICATED`; después de renovar la sesión de Firebase CLI se completó correctamente. No se vinculó ninguna cuenta de facturación ni se desplegó el frontend en Firebase Hosting: el sitio sigue en GitHub Pages.
 
 La app web tiene el ID `1:782246546380:web:f3ea59bb8563683f63ab69`. Este identificador es público y no es una credencial administrativa. Realtime Database ya existe en `us-central1`, con URL real `https://jla-dinamicas-biblicas-default-rtdb.firebaseio.com`. La consulta de reglas publicadas devolvió `.read: false` y `.write: false`, y una lectura anónima recibió `401 Permission denied`; ambas comprobaciones fueron ejecutadas por la sesión principal, sin escribir datos. La revisión independiente comparó los seis campos públicos de `firebase/client-config.public.json` contra la configuración real descargada del SDK (7/7 verificaciones estructurales), pero no pudo ejecutar comprobaciones de red bajo las restricciones de su rol. La segunda consulta independiente de facturación también quedó sin prueba por cuota; la lectura posterior a agregar Firebase de la sesión principal dio `billingEnabled: false`, y la consola mostrada por el propietario indica Spark. No es una aprobación de seguridad de todo el multijugador.
 
-`firebase/client-config.public.json` contiene solo la configuración pública del cliente (incluida la API key pública del SDK), no tokens, contraseñas ni credenciales administrativas. El archivo todavía **no conecta la aplicación al servicio**. Authentication, permisos de salas y el juego en línea siguen pendientes.
+`firebase/client-config.public.json` contiene solo la configuración pública del cliente (incluida la API key pública del SDK), no tokens, contraseñas ni credenciales administrativas. El archivo todavía **no conecta la aplicación al servicio real**. Anonymous Authentication está habilitada, pero las reglas reales siguen deny-all: la autorización de salas de producción y el juego en línea siguen pendientes.
 
 La primera base ya fue creada. Estos pasos documentan su configuración inicial; **no vuelvas a crear otra instancia**:
 
