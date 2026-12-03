@@ -38,6 +38,7 @@ export {
 	CODE_ATTEMPT_VALID_MS,
 	CODE_COLLISION_RETRIES,
 	CODE_FIELDS,
+	HOST_ROOM_SWEEP_LIMIT,
 	JOIN_ATTEMPTS,
 	LIVE_SCHEMA,
 	MEMBER_FIELDS,
@@ -59,6 +60,8 @@ export {
 	boardPath,
 	codeAttemptPath,
 	connectionPath,
+	hostRoomPath,
+	hostRoomsPath,
 	isCode,
 	isConnectionId,
 	isRoomId,
@@ -97,11 +100,16 @@ export {
 export {
 	buildCloseUpdate,
 	buildCodeAttemptUpdate,
+	buildHostRoomIndexUpdate,
 	buildJoinUpdate,
 	buildKickUpdate,
 	buildLockUpdate,
 	buildPresenceUpdate,
+	buildReleaseViewerUpdate,
 	buildRoomCreateUpdate,
+	buildRoomDeleteUpdate,
+	buildStaleCodeAttemptDeleteUpdate,
 	buildViewerUpdate,
 } from "./updates.js";
+export { RANKING_CSV_COLUMNS, buildRankingCsv, normalizeRanking } from "./ranking.js";
 export { createJoinQrDataUrl, createJoinQrSvg, joinUrlFor, projectorUrlFor, readQrFromImageData } from "./qr.js";

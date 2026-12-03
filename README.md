@@ -252,9 +252,24 @@ ver presencia y usar una pantalla pública de solo lectura. La sala admite **tre
 y **cuatro conexiones simultáneas por participante**: son cupos fijos que las reglas del servidor
 reservan de a uno, así que abrir más pestañas no aumenta el cupo (la cuarta pantalla recibe
 «pantalla pública completa»). El anfitrión puede bloquear el ingreso,
-expulsar, cerrar e iniciar **una ronda de sopa de letras** con una palabra anunciada del tablero
+expulsar, liberar pantallas públicas, terminar y borrar la partida e iniciar **una ronda de sopa de
+letras** con una palabra anunciada del tablero
 aprobado. Corre **únicamente** contra emuladores locales: no hay despliegue, conexión con Firebase
 real, rondas sucesivas ni torneo. La versión clásica sigue igual.
+
+**Fin de partida sin datos que sobren (S12).** El botón **Terminar y borrar la partida** primero
+descarga el ranking final (`posicion,alias,puntaje`, CSV UTF-8 con BOM para Excel, con `'` delante
+de las celdas que empezarían con `=`, `+`, `-`, `@`, tabulación o retorno) y, sólo después de una
+confirmación explícita, borra en **una sola escritura** la sala, su código y la entrada de índice
+del anfitrión. El archivo se arma en el navegador: no hay red ni servicio adicional. Spark no tiene
+limpieza programada del servidor (Cloud Functions exige Blaze), así que además cada vez que el
+anfitrión crea una sala se barre **su propio** índice: se borran las salas propias vencidas (sala,
+código e índice) y se podan las entradas cuyo índice quedó sin sala. El barrido es acotado y de
+mejor esfuerzo: nunca impide crear la sala ni toca salas de otro anfitrión. El intento de código
+vencido de cada participante también se descarta junto con su código reclamado (sólo pasado el
+vencimiento de 20 s: un intento fresco no se puede borrar porque saltearía el enfriamiento de 2 s).
+**Liberar pantallas públicas** devuelve al anfitrión los tres cupos junto con sus registros, para
+que una pantalla recargada —con un UID anónimo nuevo— no quede sin cupo.
 
 ### Probar la sala en el mismo equipo
 
@@ -267,8 +282,9 @@ real, rondas sucesivas ni torneo. La versión clásica sigue igual.
    administrador de prueba** y finalmente **Crear sala con el tablero aprobado**. La sala usa
    exactamente ese tablero; la cuenta demo debe estar autorizada.
 3. Copiá el enlace o QR de seis dígitos y abrilo en otro perfil/navegador **del mismo equipo**.
-   Elegí alias y avatar. El administrador ve el roster y puede bloquear nuevos ingresos, expulsar
-   o cerrar; el jugador conserva su lugar tras recargar. **Abrir pantalla pública** abre la vista
+   Elegí alias y avatar. El administrador ve el roster y puede bloquear nuevos ingresos, expulsar,
+   liberar pantallas públicas o terminar y borrar la partida (con descarga previa del ranking); el
+   jugador conserva su lugar tras recargar. **Abrir pantalla pública** abre la vista
    de solo lectura en otra sesión. El proyector no usa el PIN clásico ni muestra soluciones.
 4. El anfitrión elige una de las diez palabras y fija la duración (60 segundos iniciales,
    editable entre 10 y 600 antes de empezar). **Iniciar ronda** bloquea ingresos nuevos sin opción de reabrir esa sala y publica
@@ -289,6 +305,8 @@ Playwright y Chrome instalados) es `node tests/live-lobby-ui-browser.mjs` dentro
 `firebase emulators:exec --only auth,database --project demo-jla-live-lobby` desde
 `firebase/live/`; comprueba las tres vistas, QR, ingreso, presencia, una ronda puntuada, recarga,
 expulsión y cierre.
+Al terminar la partida el ranking se descarga y la sala se borra: participantes y pantalla pública
+muestran «La partida terminó» (o «el anfitrión liberó esta pantalla pública»).
 La validación de seguridad independiente sigue pendiente: estos resultados locales **no**
 autorizan publicar reglas ni conectar participantes físicos.
 
@@ -377,13 +395,17 @@ se carga con `import()` dinámico sólo al crear el cliente.
 | `joinViewer({ code })` | espectador sin butaca |
 | `registerPresence(roomId)` | `onDisconnect` antes de estar online; devuelve `{ connectionId, clear() }` |
 | `setLocked(roomId, bool)` / `kick(roomId, uid)` / `close(roomId)` | administración: expulsión = ban + butaca liberada + membresía borrada, todo junto |
+| `deleteRoom({ roomId, code })` | fin de partida: sala, código e índice del anfitrión en una sola escritura; idempotente |
+| `releaseViewers(roomId)` | libera los tres cupos públicos con sus registros (sólo el anfitrión) |
+| `clearStaleCodeAttempt()` | descarta el intento propio vencido (más de 20 s) con su código reclamado |
+| `buildRankingCsv(entries)` | CSV del ranking (BOM, acentos, empates, sin fórmulas): arma el archivo en el navegador |
 | `subscribeLobby(roomId, cb)` / `subscribeOwnMember` / `subscribePresence` | devuelven `unsubscribe`. Tres listeners acotados, nunca sobre la raíz |
 | `dispose()` | cierra listeners y la app del SDK |
 | `buildJoinUrl`, `createJoinQrDataUrl`, `readQrFromImageData` | enlace y QR locales (el QR es opcional y se descarga aparte) |
 
 ### Modelo de datos (todo bajo hojas exactas)
 
-`allowlist/<uid>` · `codeAttempts/<uid>` · `roomCodes/<code>` · `rooms/<roomId>/{meta,board,seats,members,viewerSlots,viewers,presence,bans}`.
+`allowlist/<uid>` · `hostRooms/<uid>/<roomId>` · `codeAttempts/<uid>` · `roomCodes/<code>` · `rooms/<roomId>/{meta,board,seats,members,viewerSlots,viewers,presence,bans}`.
 Las reglas (`firebase/live/database.rules.json`) son la autoridad: sin `.write` en contenedores, sin
 campos inventados, con reciprocidad entre butaca y membresía (cada una exige el valor de la otra en
 la misma escritura) y entre el cupo de pantalla y el registro del espectador, y con el
@@ -391,6 +413,12 @@ la misma escritura) y entre el cupo de pantalla y el registro del espectador, y 
 espectador lleva su `slot`, que debe coincidir con `viewerSlots/<slot>/uid`. Las lecturas compartidas
 de miembro y espectador (sala, butacas, miembros, espectadores, presencia y ronda pública) vencen
 con la sala; la del anfitrión no, para que pueda verla y cerrarla.
+El fin de partida añade tres reglas de borrado exclusivas del anfitrión dueño (sala entera con
+`!newData.exists()`, código con el mismo `hostUid` y su `hostRooms`), la liberación recíproca de
+cupos públicos y el descarte de intentos de código vencidos. Como en Realtime Database una regla
+de escritura en un padre concede también las escrituras hijas, el borrado de la sala exige
+`!newData.exists()`: el anfitrión sólo puede borrar hojas de **su propia** sala, nunca escribir
+datos nuevos en ella.
 
 ### Límites de esta fase (declarados, no resueltos)
 
@@ -398,6 +426,10 @@ con la sala; la del anfitrión no, para que pueda verla y cerrarla.
   participante son el tope de esta fase. Abrir más pestañas recicla el cupo de conexión más viejo
   en lugar de crear uno nuevo; una cuarta pantalla pública se rechaza. El número de participantes
   sigue acotado por las 30 butacas, y el conjunto de salas simultáneas no está acotado por reglas.
+- **Limpieza manejada por el cliente**: Spark (sin facturación) no ofrece limpieza programada, así
+  que la partida se borra desde el navegador del anfitrión y el barrido de salas vencidas ocurre al
+  crear una sala nueva. Si el anfitrión nunca vuelve a crear una sala, los datos de la partida
+  anterior quedan guardados hasta que los borre o venzan (24 h de lectura para participantes).
 - La expulsión banea **ese UID en esa sala**. Un UID anónimo nuevo no queda cubierto: no hay
   anti-evasión por identidad (se resolverá con el proveedor real y reglas de sesión).
 - La puerta del código es **por UID** (2 s entre intentos, 20 s de validez): reduce la adivinación,

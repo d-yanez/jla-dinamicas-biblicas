@@ -19,13 +19,20 @@ import { LIVE_ERROR, LiveError, isPermissionDenied, toLiveError } from "./errors
 import { loadLiveFirebase } from "./firebase.js";
 import {
 	CODE_COLLISION_RETRIES,
+	CODE_ATTEMPT_VALID_MS,
+	HOST_ROOM_SWEEP_LIMIT,
 	PRESENCE_CONNECTION_IDS,
 	ROOM_STATUS,
 	SEAT_CAPACITY,
 	VIEWER_SLOTS,
 	VIEWER_SLOT_IDS,
 	banPath,
+	codeAttemptPath,
 	connectionPath,
+	hostRoomPath,
+	hostRoomsPath,
+	isCode,
+	isRoomId,
 	memberPath,
 	presenceConnectionsPath,
 	roomCodePath,
@@ -35,6 +42,9 @@ import {
 	SERVER_TIMESTAMP,
 	seatsPath,
 	viewerPath,
+	viewerSlotPath,
+	viewerSlotsPath,
+	viewersPath,
 } from "./paths.js";
 import {
 	countConnectedPlayers,
@@ -52,7 +62,10 @@ import {
 	buildKickUpdate,
 	buildLockUpdate,
 	buildPresenceUpdate,
+	buildReleaseViewerUpdate,
 	buildRoomCreateUpdate,
+	buildRoomDeleteUpdate,
+	buildStaleCodeAttemptDeleteUpdate,
 	buildViewerUpdate,
 } from "./updates.js";
 
@@ -282,9 +295,62 @@ export async function createLiveClient(options = {}) {
 	}
 
 	/**
-	 * Crea la sala con el tablero aprobado: sala, tablero y código en una sola escritura.
-	 * Si el código ya está tomado, el servidor rechaza todo y se reintenta con otro código
-	 * (acotado). Nunca queda una sala a medio crear.
+	 * Barrido propio antes de crear una sala: Spark no tiene limpieza programada del servidor
+	 * (Cloud Functions exige Blaze), así que el anfitrión borra sus salas vencidas —sala, código
+	 * e índice— y poda entradas de índice sin sala. Acotado y de mejor esfuerzo: nunca impide
+	 * crear la sala ni toca salas de otro anfitrión.
+	 */
+	async function sweepHostRooms(uid) {
+		let index;
+		try {
+			index = await readPath(hostRoomsPath(uid));
+		} catch {
+			return { swept: 0, pruned: 0 };
+		}
+		const roomIds = Object.keys(index ?? {}).filter(isRoomId).slice(0, HOST_ROOM_SWEEP_LIMIT);
+		if (roomIds.length === 0) return { swept: 0, pruned: 0 };
+		const payload = {};
+		let swept = 0;
+		let pruned = 0;
+		for (const roomId of roomIds) {
+			let meta;
+			try {
+				meta = await readPath(roomMetaPath(roomId));
+			} catch {
+				// Sin lectura de metadatos la sala no existe (o no es de esta sesión): sólo se poda
+				// la entrada de índice propia, que su anfitrión sí puede borrar.
+				payload[hostRoomPath(uid, roomId)] = null;
+				pruned += 1;
+				continue;
+			}
+			if (meta?.hostUid !== uid) {
+				payload[hostRoomPath(uid, roomId)] = null;
+				pruned += 1;
+				continue;
+			}
+			const expiresAt = roomExpiresAt(meta);
+			if (typeof expiresAt !== "number" || Date.now() < expiresAt) continue;
+			Object.assign(payload, buildRoomDeleteUpdate({
+				hostUid: uid,
+				roomId,
+				code: isCode(meta.code) ? meta.code : undefined,
+			}));
+			swept += 1;
+		}
+		if (Object.keys(payload).length === 0) return { swept: 0, pruned: 0 };
+		try {
+			await writeUpdate(payload);
+		} catch {
+			// El barrido es una red de seguridad: si el servidor lo rechaza, la sala se crea igual.
+			return { swept: 0, pruned: 0 };
+		}
+		return { swept, pruned };
+	}
+
+	/**
+	 * Crea la sala con el tablero aprobado: sala, tablero, código e índice del anfitrión en una
+	 * sola escritura. Antes barre sus propias salas vencidas. Si el código ya está tomado, el
+	 * servidor rechaza todo y se reintenta con otro código (acotado).
 	 */
 	async function createRoom({ setup, title } = {}) {
 		const uid = requireSession();
@@ -295,6 +361,7 @@ export async function createLiveClient(options = {}) {
 		if (!(await isAllowlisted())) {
 			throw new LiveError(LIVE_ERROR.notHost, "Esta sesión no está habilitada como administrador de salas.");
 		}
+		await sweepHostRooms(uid);
 		const codes = createCodeCandidates(CODE_COLLISION_RETRIES, randomUint32);
 		let lastError;
 		for (const code of codes) {
@@ -574,6 +641,109 @@ export async function createLiveClient(options = {}) {
 	}
 
 	/**
+	 * Fin de partida (S12): una sola escritura borra sala, código e índice del anfitrión. El
+	 * servidor sólo acepta el borrado entero por el anfitrión dueño. Si la sala ya no existe
+	 * (segundo intento, u otra pestaña la borró) no falla: sólo limpia lo que quede.
+	 */
+	async function deleteRoom({ roomId, code } = {}) {
+		const uid = requireSession();
+		if (!isRoomId(roomId)) throw new LiveError(LIVE_ERROR.permissionDenied, "El identificador de la sala no es válido.");
+		const validCode = code === undefined ? null : validateCode(code);
+		if (validCode && !validCode.ok) throw new LiveError(LIVE_ERROR.invalidCode, validCode.error);
+		let meta;
+		let unreadable = false;
+		try {
+			meta = await readPath(roomMetaPath(roomId));
+		} catch (error) {
+			if (!isPermissionDenied(error)) {
+				throw toLiveError(error, LIVE_ERROR.unavailable, "No se pudo comprobar la sala antes de borrarla.");
+			}
+			// Sin metadatos legibles la sala ya no existe (o nunca fue de esta sesión).
+			unreadable = true;
+		}
+		if (!unreadable && meta === null) unreadable = true;
+		if (!unreadable && meta?.hostUid !== uid) {
+			throw new LiveError(LIVE_ERROR.notHost, "Esta sala no pertenece a esta sesión administrativa.");
+		}
+		const recordCode = !unreadable && isCode(meta?.code) ? meta.code : validCode?.code;
+		const update = buildRoomDeleteUpdate({ hostUid: uid, roomId, code: recordCode, includeRoom: !unreadable });
+		try {
+			await writeUpdate(update);
+		} catch (error) {
+			if (isPermissionDenied(error)) {
+				throw new LiveError(LIVE_ERROR.permissionDenied, "El servidor no permitió borrar esta sala.", { cause: error });
+			}
+			throw toLiveError(error, LIVE_ERROR.unavailable, "No se pudo borrar la sala.");
+		}
+		return { roomId, deleted: !unreadable };
+	}
+
+	/**
+	 * Libera los cupos de pantalla pública del anfitrión, cada uno con su registro en la misma
+	 * escritura. Así una pantalla recargada (con un UID anónimo nuevo) no queda sin cupo.
+	 */
+	async function releaseViewers(roomId) {
+		requireSession();
+		if (!isRoomId(roomId)) throw new LiveError(LIVE_ERROR.permissionDenied, "El identificador de la sala no es válido.");
+		const slots = await guarded(
+			() => readPath(viewerSlotsPath(roomId)),
+			LIVE_ERROR.permissionDenied,
+			"No se pudieron leer los cupos de pantalla pública.",
+		);
+		const viewers = await guarded(
+			() => readPath(viewersPath(roomId)),
+			LIVE_ERROR.permissionDenied,
+			"No se pudieron leer las pantallas públicas.",
+		);
+		const update = {};
+		let released = 0;
+		for (const slot of VIEWER_SLOT_IDS) {
+			const uid = slots?.[slot]?.uid;
+			if (typeof uid !== "string") continue;
+			// Registro y cupo van juntos cuando se corresponden. Si el cupo quedó ocupado por un
+			// registro que ya no existe, el cupo se libera igual: el cupo es lo que se agota.
+			if (viewers?.[uid]?.slot === slot) Object.assign(update, buildReleaseViewerUpdate({ roomId, uid, slot }));
+			else update[viewerSlotPath(roomId, slot)] = null;
+			released += 1;
+		}
+		if (released === 0) return { roomId, released: 0 };
+		await guarded(
+			() => writeUpdate(update),
+			LIVE_ERROR.permissionDenied,
+			"No se pudieron liberar las pantallas públicas.",
+		);
+		return { roomId, released };
+	}
+
+	/**
+	 * Descarte propio de un intento de código vencido, con su código reclamado en la misma
+	 * escritura. Un intento fresco no se toca: borrarlo saltearía el enfriamiento de 2 s.
+	 */
+	async function clearStaleCodeAttempt() {
+		const uid = requireSession();
+		let attempt;
+		try {
+			attempt = await readPath(codeAttemptPath(uid));
+		} catch {
+			return { deleted: false };
+		}
+		if (typeof attempt !== "number" || Date.now() - attempt <= CODE_ATTEMPT_VALID_MS) return { deleted: false };
+		try {
+			await writeUpdate(buildStaleCodeAttemptDeleteUpdate({ uid }));
+		} catch {
+			// Mejor esfuerzo: el intento vencido no bloquea nada, sólo ocupa lugar.
+			return { deleted: false };
+		}
+		return { deleted: true };
+	}
+
+	/** Metadatos de la sala para diagnóstico de acceso; nunca el tablero privado. */
+	async function readRoomMeta(roomId) {
+		requireSession();
+		return readPath(roomMetaPath(roomId));
+	}
+
+	/**
 	 * Expulsión: busca la butaca de esa membresía y escribe expulsión + butaca liberada +
 	 * membresía borrada en una sola operación. La expulsión vale para este UID en esta
 	 * sala; un UID anónimo nuevo no queda cubierto (limitación documentada).
@@ -714,6 +884,10 @@ export async function createLiveClient(options = {}) {
 		roundScore,
 		setLocked,
 		close,
+		deleteRoom,
+		releaseViewers,
+		clearStaleCodeAttempt,
+		readRoomMeta,
 		kick,
 		readOwnMember,
 		readOwnBan,

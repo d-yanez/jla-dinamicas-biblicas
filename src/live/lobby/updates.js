@@ -27,9 +27,11 @@ import {
 	codeAttemptPath,
 	codeClaimPath,
 	connectionPath,
+	hostRoomPath,
 	memberPath,
 	roomCodePath,
 	roomMetaPath,
+	roomPath,
 	seatPath,
 	viewerPath,
 	viewerSlotPath,
@@ -91,7 +93,53 @@ export function buildRoomCreateUpdate({ roomId, code, title, hostUid, board }) {
 		ttlMs: ROOM_TTL_MS,
 	};
 	for (const field of CODE_FIELDS) update[`${roomCodePath(code)}/${field}`] = codeRecord[field];
+	// Índice propio del anfitrión en la misma escritura: la regla sólo lo acepta junto a una
+	// sala nueva, así que no existe un índice suelto ni escrito en nombre de otra sesión.
+	update[hostRoomPath(hostUid, roomId)] = true;
 	return update;
+}
+
+/** Índice del anfitrión suelto: alta (sólo con sala nueva) o baja del anfitrión dueño. */
+export function buildHostRoomIndexUpdate({ hostUid, roomId, present }) {
+	requireUid(hostUid);
+	requireRoomId(roomId);
+	if (typeof present !== "boolean") throw new TypeError("El índice del anfitrión se marca o se borra.");
+	return { [hostRoomPath(hostUid, roomId)]: present ? true : null };
+}
+
+/**
+ * Fin de partida: sala, código e índice en una sola escritura. El servidor sólo acepta el
+ * borrado entero de la sala por su anfitrión, así que no queda un tablero a medio borrar.
+ * `includeRoom: false` cubre el caso idempotente de una sala que ya no existe.
+ */
+export function buildRoomDeleteUpdate({ hostUid, roomId, code, includeRoom = true }) {
+	requireRoomId(roomId);
+	requireUid(hostUid);
+	const update = { [hostRoomPath(hostUid, roomId)]: null };
+	if (code !== undefined) {
+		const valid = validateCode(code);
+		if (!valid.ok) throw new TypeError(valid.error);
+		update[roomCodePath(valid.code)] = null;
+	}
+	if (includeRoom) update[roomPath(roomId)] = null;
+	return update;
+}
+
+/** Intento de código vencido: se borra con su código reclamado o no se borra ninguno. */
+export function buildStaleCodeAttemptDeleteUpdate({ uid }) {
+	requireUid(uid);
+	return { [codeAttemptPath(uid)]: null, [codeClaimPath(uid)]: null };
+}
+
+/**
+ * Liberar un cupo de pantalla pública: cupo y registro recíprocos en la misma escritura, sólo
+ * por el anfitrión. Sin la otra mitad el servidor rechaza ambas.
+ */
+export function buildReleaseViewerUpdate({ roomId, uid, slot }) {
+	requireRoomId(roomId);
+	requireUid(uid);
+	if (!isViewerSlot(slot)) throw new TypeError(`El cupo de pantalla pública debe estar entre 0 y ${VIEWER_SLOTS - 1}.`);
+	return { [viewerPath(roomId, uid)]: null, [viewerSlotPath(roomId, slot)]: null };
 }
 
 /**
