@@ -21,10 +21,29 @@ export function renderLobbyScreen({ role, params, setup }) {
 	let presencePending = false;
 	let presence;
 	let expiryTimer;
+	let roundTimer;
+	let roundSnapshot;
+	let receipts;
+	let ownReceipt;
+	let serverOffset = 0;
+	let lastGuessAt = 0;
 	const stops = new Set();
 	const view = createLobbyView({ role, code: params.code, actions: {
 		authenticate: () => run(authenticate), create: (title) => run((alive) => create(title, alive)),
 		join: (input) => run((alive) => join(input, alive)),
+		startRound: (input) => run(async () => {
+			await client.startRound(room.roomId, input);
+			view.say("Ronda iniciada. El servidor registra el tiempo y valida las respuestas.");
+		}),
+		selectAnswer: (start, end) => run(async () => {
+			if (!roundSnapshot) return;
+			if (Date.now() - lastGuessAt < 1_000) { view.roundResult("Esperá un segundo antes de intentar otra selección."); return; }
+			lastGuessAt = Date.now();
+			const result = await client.submitAnswer(room.roomId, start, end);
+			if (!result.accepted) { view.roundResult(result.reason); return; }
+			const calculated = client.roundScore(roundSnapshot, result.receipt);
+			if (calculated.ok) view.roundResult(result.alreadyCredited ? "Respuesta ya registrada:" : "¡Correcto!", calculated.score);
+		}),
 		lock: () => run(async () => { await client.setLocked(room.roomId, !snapshot?.locked); view.say("Se actualizó el ingreso a la sala."); }),
 		kick: (uid, alias) => { if (confirm(`¿Expulsar a ${alias} de esta sala?`)) void run(async () => { await client.kick(room.roomId, uid); view.say("Participante expulsado; el cupo quedó libre."); }); },
 		close: () => { if (confirm("¿Cerrar esta sala? Ya no se podrá ingresar.")) void run(async () => { await client.close(room.roomId); view.say("Sala cerrada."); }); },
@@ -101,6 +120,21 @@ export function renderLobbyScreen({ role, params, setup }) {
 		catch { return false; }
 	}
 
+	function showOwnScore() {
+		if (role !== "player" || !roundSnapshot || !ownReceipt || disposed || terminal) return;
+		const calculated = client.roundScore(roundSnapshot, ownReceipt);
+		if (calculated.ok) view.roundResult("Tu respuesta ya estaba registrada:", calculated.score);
+	}
+
+	function showScores() {
+		if (role !== "admin" || !roundSnapshot || !receipts) return;
+		const names = new Map((snapshot?.roster ?? []).map((person) => [person.uid, person.alias]));
+		view.roundScores(Object.entries(receipts).map(([uid, receipt]) => ({
+			name: names.get(uid) ?? "Jugador",
+			score: client.roundScore(roundSnapshot, receipt).score ?? 0,
+		})).sort((a, b) => b.score - a.score));
+	}
+
 	function links(code) {
 		const basePath = location.pathname.endsWith("/") ? location.pathname : location.pathname.replace(/[^/]*$/u, "");
 		const options = { origin: location.origin, basePath, code };
@@ -127,7 +161,7 @@ export function renderLobbyScreen({ role, params, setup }) {
 		view.showRoom({ code, member, ...urls });
 		stops.add(client.subscribeLobby(roomId, (state) => {
 			if (disposed || terminal) return;
-			snapshot = state; view.draw(state, client.uid());
+			snapshot = state; view.draw(state, client.uid()); showScores();
 			if (state.status === "GAME_CANCELLED") {
 				if (role !== "admin") block("El administrador cerró la sala.");
 				else view.say("El administrador cerró la sala.");
@@ -137,7 +171,30 @@ export function renderLobbyScreen({ role, params, setup }) {
 				if (!disposed) block("La sala venció. Pedile al administrador un código nuevo.");
 			}, Math.max(0, state.expiresAt - Date.now()));
 		}, reportError));
+		stops.add(client.subscribeServerOffset((value) => { serverOffset = value; }, reportError));
+		stops.add(client.subscribeRound(roomId, (value) => {
+			if (disposed || terminal || !value) return;
+			roundSnapshot = value;
+			view.drawRound(value);
+			view.tickRound(Date.now() + serverOffset);
+			showScores(); showOwnScore();
+			if (!roundTimer) roundTimer = setInterval(() => {
+				if (!disposed && !terminal) view.tickRound(Date.now() + serverOffset);
+			}, 1_000);
+		}, reportError));
+		if (role === "admin") {
+			void client.listRoundWords(roomId).then((words) => {
+				if (!disposed && !terminal) view.roundWords(words);
+			}).catch(reportError);
+			stops.add(client.subscribeRoundReceipts(roomId, (value) => {
+				receipts = value; showScores();
+			}, reportError));
+		}
 		if (role === "player") {
+			stops.add(client.subscribeOwnReceipt(roomId, (receipt) => {
+				ownReceipt = receipt;
+				showOwnScore();
+			}, reportError));
 			const checkBan = () => {
 				if (disposed || terminal) return;
 				void client.readOwnBan(roomId).then((ban) => {
@@ -234,6 +291,7 @@ export function renderLobbyScreen({ role, params, setup }) {
 		if (disposed) return;
 		disposed = true; operation += 1;
 		clearTimeout(expiryTimer);
+		clearInterval(roundTimer);
 		for (const stop of stops) stop();
 		stops.clear();
 		await client?.dispose();

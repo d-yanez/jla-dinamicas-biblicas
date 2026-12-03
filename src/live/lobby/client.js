@@ -12,6 +12,7 @@
 import { createId } from "../../core/ids.js";
 import { validateAvatar, validateCode, validateJoinInput, validateTitle } from "./alias.js";
 import { prepareBoardArtifact } from "./board.js";
+import { prepareRound, scoreReceipt, selectionKey } from "../round/model.js";
 import { createCodeCandidates } from "./codes.js";
 import { assertEmulatorConfig, resolveLiveConfig } from "./config.js";
 import { LIVE_ERROR, LiveError, isPermissionDenied, toLiveError } from "./errors.js";
@@ -21,11 +22,13 @@ import {
 	ROOM_STATUS,
 	SEAT_CAPACITY,
 	banPath,
-	codeAttemptPath,
 	connectionPath,
 	memberPath,
 	roomCodePath,
 	roomMetaPath,
+	roomPath,
+	boardPath,
+	SERVER_TIMESTAMP,
 	seatsPath,
 } from "./paths.js";
 import {
@@ -415,6 +418,103 @@ export async function createLiveClient(options = {}) {
 		};
 	}
 
+	/** One immutable round on the already-approved private board. The server owns start time. */
+	async function startRound(roomId, { wordId, durationMs } = {}) {
+		const uid = requireSession();
+		if (role !== "admin" || !(await isAllowlisted())) {
+			throw new LiveError(LIVE_ERROR.notHost, "Sólo el administrador autorizado puede iniciar la ronda.");
+		}
+		const meta = await guarded(() => readPath(roomMetaPath(roomId)), LIVE_ERROR.permissionDenied, "No se pudo comprobar la sala.");
+		if (meta?.hostUid !== uid || meta.status !== ROOM_STATUS.lobby) {
+			throw new LiveError(LIVE_ERROR.notHost, "Esta sala no pertenece a esta sesión administrativa.");
+		}
+		const board = await guarded(() => readPath(boardPath(roomId)), LIVE_ERROR.permissionDenied, "No se pudo leer el tablero privado.");
+		const prepared = prepareRound({ board, wordId, durationMs });
+		if (!prepared.ok) throw new LiveError(LIVE_ERROR.noApprovedBoard, prepared.error);
+		const base = `${roomPath(roomId)}/round`;
+		const existing = await readPath(`${base}/public`);
+		if (existing) throw new LiveError(LIVE_ERROR.permissionDenied, "La ronda ya fue iniciada; no se puede reiniciar ni cambiar el objetivo.");
+		if (!meta.locked) await setLocked(roomId, true);
+		await guarded(() => writeUpdate({
+			...Object.fromEntries(Object.entries(prepared.public).map(([field, value]) => [`${base}/public/${field}`, value])),
+			[`${base}/public/openedAt`]: SERVER_TIMESTAMP,
+			[`${base}/private/answer0`]: prepared.private.answerKeys[0],
+			[`${base}/private/answer1`]: prepared.private.answerKeys.at(-1),
+		}), LIVE_ERROR.permissionDenied, "No se pudo iniciar la ronda. La sala permanece bloqueada; comprobá su estado antes de intentar otra vez.");
+		return readPath(`${base}/public`);
+	}
+
+	async function listRoundWords(roomId) {
+		requireSession();
+		if (role !== "admin") throw new LiveError(LIVE_ERROR.notHost, "Sólo el administrador puede elegir la palabra.");
+		const board = await guarded(() => readPath(boardPath(roomId)), LIVE_ERROR.permissionDenied, "No se pudo leer el tablero.");
+		return Object.values(board?.placements ?? {}).map(({ wordId, normalized }) => ({ wordId, text: normalized }));
+	}
+
+	/** A rejected guess never writes data. The rule compares the private key and server now. */
+	async function submitAnswer(roomId, start, end) {
+		const uid = requireSession();
+		if (role !== "player") throw new LiveError(LIVE_ERROR.notAMember, "Sólo un participante puede responder.");
+		const answerKey = selectionKey(start, end);
+		if (!answerKey) throw new LiveError(LIVE_ERROR.permissionDenied, "Elegí una línea recta dentro del tablero.");
+		const base = `${roomPath(roomId)}/round`;
+		const receiptPath = `${base}/receipts/${uid}`;
+		const already = await guarded(() => readPath(receiptPath), LIVE_ERROR.permissionDenied, "No se pudo comprobar tu respuesta anterior.");
+		if (already) return { accepted: true, receipt: already, alreadyCredited: true };
+		try {
+			await writeUpdate({
+				[`${base}/attempts/${uid}/answerKey`]: answerKey,
+				[`${base}/attempts/${uid}/at`]: SERVER_TIMESTAMP,
+				[`${base}/attempts/${uid}/schema`]: "jla.live.attempt.v1",
+			});
+		} catch (error) {
+			if (!isPermissionDenied(error)) throw toLiveError(error, LIVE_ERROR.unavailable, "No se pudo registrar el intento.");
+			const previous = await guarded(() => readPath(receiptPath), LIVE_ERROR.permissionDenied, "No se pudo comprobar la respuesta.");
+			if (previous) return { accepted: true, receipt: previous, alreadyCredited: true };
+			return { accepted: false, reason: "Esperá un segundo entre intentos o comprobá si terminó la ronda." };
+		}
+		try {
+			await writeUpdate({
+				[`${receiptPath}/uid`]: uid,
+				[`${receiptPath}/answerKey`]: answerKey,
+				[`${receiptPath}/receivedAt`]: SERVER_TIMESTAMP,
+				[`${receiptPath}/schema`]: "jla.live.receipt.v1",
+			});
+		} catch (error) {
+			if (!isPermissionDenied(error)) throw toLiveError(error, LIVE_ERROR.unavailable, "No se pudo enviar la respuesta.");
+			const reconciled = await guarded(() => readPath(receiptPath), LIVE_ERROR.permissionDenied, "No se pudo comprobar si tu respuesta llegó.");
+			if (reconciled) return { accepted: true, receipt: reconciled, alreadyCredited: true };
+			const round = await guarded(() => readPath(`${base}/public`), LIVE_ERROR.permissionDenied, "No se pudo comprobar la ronda.");
+			if (!round || Date.now() >= round.openedAt + round.durationMs) return { accepted: false, reason: "La ronda terminó." };
+			return { accepted: false, reason: "No coincide con la palabra anunciada. Probá de nuevo." };
+		}
+		const receipt = await guarded(() => readPath(receiptPath), LIVE_ERROR.permissionDenied, "La respuesta llegó, pero no se pudo leer su comprobante.");
+		return { accepted: true, receipt, alreadyCredited: false };
+	}
+
+	function subscribeRound(roomId, onValue, onError) {
+		requireSession();
+		return subscribePath(`${roomPath(roomId)}/round/public`, onValue, onError);
+	}
+
+	function subscribeServerOffset(onValue, onError) {
+		requireSession();
+		return subscribePath(".info/serverTimeOffset", (value) => onValue(Number.isFinite(value) ? value : 0), onError);
+	}
+
+	function subscribeOwnReceipt(roomId, onValue, onError) {
+		const uid = requireSession();
+		return subscribePath(`${roomPath(roomId)}/round/receipts/${uid}`, onValue, onError);
+	}
+
+	function subscribeRoundReceipts(roomId, onValue, onError) {
+		requireSession();
+		if (role !== "admin") throw new LiveError(LIVE_ERROR.notHost, "Sólo el administrador puede ver el puntaje de la sala.");
+		return subscribePath(`${roomPath(roomId)}/round/receipts`, onValue, onError);
+	}
+
+	function roundScore(round, receipt) { return scoreReceipt(round, receipt?.receivedAt); }
+
 	async function setLocked(roomId, locked) {
 		requireSession();
 		await guarded(() => writeUpdate(buildLockUpdate({ roomId, locked })), LIVE_ERROR.permissionDenied, "No se pudo cambiar el candado.");
@@ -548,6 +648,14 @@ export async function createLiveClient(options = {}) {
 		joinRoom,
 		joinViewer,
 		registerPresence,
+		startRound,
+		listRoundWords,
+		submitAnswer,
+		subscribeRound,
+		subscribeServerOffset,
+		subscribeOwnReceipt,
+		subscribeRoundReceipts,
+		roundScore,
 		setLocked,
 		close,
 		kick,

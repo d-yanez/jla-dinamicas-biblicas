@@ -1,6 +1,7 @@
 // Lobby presentation only. Untrusted aliases and messages are always text nodes.
 import { el } from "./dom.js";
 import { AVATAR_IDS } from "../live/lobby/index.js";
+import { createRoundView } from "./live-round.js";
 
 const AVATARS = {
 	dove: ["🕊️", "Paloma"], cross: ["✝️", "Cruz"], fire: ["🔥", "Fuego"], sheep: ["🐑", "Oveja"],
@@ -12,6 +13,7 @@ export function createLobbyView({ role, code = "", actions }) {
 	const admin = role === "admin";
 	const projector = role === "viewer";
 	let busy = false;
+	let roundStarted = false;
 	const status = el("p", { class: "notice notice--info", role: "status", "aria-live": "polite" }, "Preparando el piloto local…");
 	const connection = el("p", { class: "live-lobby__connection", role: "status" }, "Sin conexión iniciada");
 	const headings = { admin: "Administrar sala", viewer: "JLA Live · pantalla pública", player: "Entrar a JLA Live" };
@@ -61,6 +63,8 @@ export function createLobbyView({ role, code = "", actions }) {
 	const people = el("section", { class: "panel" }, el("h2", {}, "Sala de espera"), mine, count, roomStatus, roster);
 	const room = el("div", { class: "live-lobby__layout", hidden: true }, people);
 	if (admin || projector) room.append(share);
+	const round = createRoundView({ role, onStart: actions.startRound, onSelect: actions.selectAnswer });
+	room.append(round.root);
 	const lock = admin ? el("button", { class: "btn btn--ghost", type: "button", "data-action": "lock", onclick: () => actions.lock() }, "Bloquear ingreso") : null;
 	const close = admin ? el("button", { class: "btn btn--ghost", type: "button", "data-action": "close", onclick: () => actions.close() }, "Cerrar sala") : null;
 	if (admin) people.append(el("div", { class: "form-actions" }, lock, close));
@@ -78,6 +82,17 @@ export function createLobbyView({ role, code = "", actions }) {
 	}
 	return {
 		root, say, setBusy,
+		roundWords: (words) => round.words(words),
+		drawRound: (value) => {
+			round.draw(value);
+			if (round.root.hidden) return;
+			roundStarted = true;
+			if (lock) { lock.textContent = "Ingreso cerrado durante la ronda"; lock.dataset.ineligible = "true"; lock.disabled = true; }
+			if (!admin && round.root.parentNode === room) room.prepend(round.root);
+		},
+		tickRound: (now) => round.tick(now),
+		roundResult: (message, score) => round.result(message, score),
+		roundScores: (entries) => round.leaderboard(entries),
 		connected(value) { connection.textContent = value ? "Conectado al emulador local" : "Reconectando con el emulador local…"; },
 		adminReady(approved) {
 			login.hidden = true;
@@ -107,8 +122,9 @@ export function createLobbyView({ role, code = "", actions }) {
 			else if (snapshot.locked) roomStatus.textContent = "Ingreso bloqueado · quienes ya entraron pueden reconectarse";
 			else roomStatus.textContent = "Ingreso abierto · esperando a los participantes";
 			if (lock) {
-				lock.textContent = snapshot.locked ? "Permitir ingreso" : "Bloquear ingreso";
-				lock.dataset.ineligible = String(closed); close.dataset.ineligible = String(closed);
+				if (roundStarted) lock.textContent = "Ingreso cerrado durante la ronda";
+				else lock.textContent = snapshot.locked ? "Permitir ingreso" : "Bloquear ingreso";
+				lock.dataset.ineligible = String(closed || roundStarted); close.dataset.ineligible = String(closed);
 			}
 			const connected = new Set(snapshot.connectedUids ?? []);
 			roster.replaceChildren(...(snapshot.roster ?? []).map((person) => {

@@ -247,10 +247,11 @@ docs/capturas/                  capturas usadas en este README
 
 ## Lobby multijugador local (fase en vivo, sólo emulador)
 
-El núcleo de salas del modo en vivo ya existe: crear sala, código de seis dígitos, ingreso de
-hasta 30 jugadores, presencia, espectador de sólo lectura, candado, expulsión y cierre. Corre
-**únicamente** contra los emuladores locales: no hay rondas, puntajes, despliegue ni Firebase
-real en esta fase. La versión clásica sigue igual, sin build y sin descargar nada.
+El modo en vivo permite crear una sala, entrar con un código de seis dígitos (hasta 30 jugadores),
+ver presencia y usar una pantalla pública de solo lectura. El anfitrión puede bloquear el ingreso,
+expulsar, cerrar e iniciar **una ronda de sopa de letras** con una palabra anunciada del tablero
+aprobado. Corre **únicamente** contra emuladores locales: no hay despliegue, conexión con Firebase
+real, rondas sucesivas ni torneo. La versión clásica sigue igual.
 
 ### Probar la sala en el mismo equipo
 
@@ -266,7 +267,16 @@ real en esta fase. La versión clásica sigue igual, sin build y sin descargar n
    Elegí alias y avatar. El administrador ve el roster y puede bloquear nuevos ingresos, expulsar
    o cerrar; el jugador conserva su lugar tras recargar. **Abrir pantalla pública** abre la vista
    de solo lectura en otra sesión. El proyector no usa el PIN clásico ni muestra soluciones.
-4. El QR contiene `127.0.0.1`: **no sirve desde un teléfono físico distinto**. Lo comprobado es
+4. El anfitrión elige una de las diez palabras y fija la duración (60 segundos iniciales,
+   editable entre 10 y 600 antes de empezar). **Iniciar ronda** bloquea ingresos nuevos sin opción de reabrir esa sala y publica
+   sólo la cuadrícula y la palabra objetivo, nunca semilla ni soluciones. En el jugador, arrastrá
+   desde la primera letra hasta la última, o seleccionalas una a una; podés ajustar el zoom.
+   Una respuesta incorrecta permite reintentar sin descuento, con un intento por segundo por
+   identidad verificado por las reglas del emulador. Una respuesta correcta obtiene un único
+   comprobante por identidad: el tiempo del servidor determina entre 500 y 1000 puntos. El
+   anfitrión ve el puntaje derivado; el proyector sólo ve el tablero y el tiempo. No se escribe
+   una cuenta atrás cada segundo. Tras recargar, la misma identidad conserva su comprobante.
+5. El QR contiene `127.0.0.1`: **no sirve desde un teléfono físico distinto**. Lo comprobado es
    un navegador con viewport móvil en este equipo. No uses estas rutas como evento real.
 
 Las rutas requieren `?modo=emulador` y loopback; sin ese modo o en un host público fallan
@@ -274,7 +284,8 @@ cerradas. La pantalla clásica y el configurador no cargan el SDK hasta iniciar 
 Las reglas reales siguen deny-all. El test integral reproducible (emuladores exclusivos,
 Playwright y Chrome instalados) es `node tests/live-lobby-ui-browser.mjs` dentro de
 `firebase emulators:exec --only auth,database --project demo-jla-live-lobby` desde
-`firebase/live/`; comprueba las tres vistas, QR, ingreso, presencia, recarga, expulsión y cierre.
+`firebase/live/`; comprueba las tres vistas, QR, ingreso, presencia, una ronda puntuada, recarga,
+expulsión y cierre.
 La validación de seguridad independiente sigue pendiente: estos resultados locales **no**
 autorizan publicar reglas ni conectar participantes físicos.
 
@@ -301,7 +312,7 @@ node scripts/seed-live-lobby-emulators.mjs --print    # sólo muestra el UID
 
 El runner exige el proyecto **exacto** `demo-jla-live-lobby` y los puertos loopback fijos. Si un
 puerto está ocupado se detiene y lo informa: no mata procesos ni reasigna puertos. La suite corre
-de a **un archivo** (`--test-concurrency=1`) porque los cinco archivos comparten namespace y cada
+de a **un archivo** (`--test-concurrency=1`) porque los archivos de la suite comparten namespace y cada
 uno limpia la base antes de cada prueba; en paralelo se pisarían entre sí. Cada prueba tiene un
 límite finito: al vencer falla, nunca se salta ni se convierte en éxito.
 
@@ -447,5 +458,5 @@ La especificación completa está en `JLA_Dinamicas_Biblicas_Roadmap_y_Prompt_Ma
 - La publicación existe en su forma mínima (una actividad por juego). Biblioteca con búsqueda, filtros, papelera y respaldo JSON: fase 7.
 - No hay impresión ni PDF: fase 6.
 - No hay service worker: la aplicación necesita conexión en la primera carga y en cada recarga mientras no exista la fase 9.
-- El configurador local prepara el tablero y las tres pantallas del **lobby multijugador sólo funcionan con emuladores locales** (ver «Lobby multijugador local»): no hay rondas, puntajes ni despliegue. La app publicada no usa Firebase.
+- El configurador, lobby y primera ronda puntuada **sólo funcionan con emuladores locales** (ver «Lobby multijugador local»): no hay torneo ni despliegue. La app publicada no usa Firebase.
 - El PIN no resiste a alguien con acceso al navegador (ver arriba).
