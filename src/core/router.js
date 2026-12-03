@@ -10,6 +10,7 @@ export const ADMIN_SECTIONS = Object.freeze(["sopa", "palabras", "config"]);
 // One exact public route, so `#/juego/sopa` and every other classic shape keep parsing
 // as before. The screen behind it is a local board configurator: no room, no server.
 const SOPA_MULTIPLAYER_HASH = "#/juego/sopa/multijugador";
+const LIVE_ROUTE_SEGMENTS = Object.freeze({ liveAdmin: "admin", livePlayer: "sala", liveProjector: "pantalla" });
 
 const DEFAULT_ADMIN_SECTION = "sopa";
 
@@ -40,6 +41,21 @@ export function parseRoute(hash) {
 	if (segments[0] === "juego" && segments.length === 3 && segments[1] === "sopa" && segments[2] === "multijugador") {
 		return { name: "sopaMultiplayer", params: {} };
 	}
+	if (segments[0] === "juego" && segments[1] === "sopa") {
+		const kind = segments[2];
+		const query = new URLSearchParams(raw.split("?")[1] ?? "");
+		const mode = query.get("modo") === "emulador" ? "emulator" : "disabled";
+		if (kind === "admin" && segments.length === 3) {
+			const code = query.get("sala") ?? "";
+			if (code === "" || /^[0-9]{6}$/u.test(code)) return { name: "liveAdmin", params: { code, mode } };
+		}
+		if ((kind === "sala" || kind === "pantalla") && (segments.length === 4 || (kind === "sala" && segments.length === 3))) {
+			const code = segments[3] ?? "";
+			if ((kind === "sala" && code === "") || /^[0-9]{6}$/u.test(code)) {
+				return { name: kind === "sala" ? "livePlayer" : "liveProjector", params: { code, mode } };
+			}
+		}
+	}
 	if (segments[0] === "juego" && segments.length === 2 && GAMES.includes(segments[1])) {
 		return { name: "game", params: { game: segments[1] } };
 	}
@@ -54,6 +70,16 @@ export function parseRoute(hash) {
 export function toHash(route) {
 	if (!route || route.name === "home") return "#/";
 	if (route.name === "sopaMultiplayer") return SOPA_MULTIPLAYER_HASH;
+	if (Object.hasOwn(LIVE_ROUTE_SEGMENTS, route.name)) {
+		const code = route.params?.code ?? "";
+		if ((code && !/^[0-9]{6}$/u.test(code)) || (route.name === "liveProjector" && !code)) return "#/";
+		const query = new URLSearchParams();
+		if (route.params?.mode === "emulator") query.set("modo", "emulador");
+		if (route.name === "liveAdmin" && code) query.set("sala", code);
+		const kind = LIVE_ROUTE_SEGMENTS[route.name];
+		const suffix = route.name !== "liveAdmin" && code ? `/${code}` : "";
+		return `#/juego/sopa/${kind}${suffix}${query.size ? `?${query}` : ""}`;
+	}
 	if (route.name === "game") return `#/juego/${route.params?.game ?? GAMES[0]}`;
 	if (route.name === "admin") {
 		const section = route.params?.section ?? DEFAULT_ADMIN_SECTION;
