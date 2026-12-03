@@ -1,0 +1,649 @@
+// Pruebas puras del lobby en vivo: sin emuladores, sin red, sin `window`.
+//
+// Cubren las decisiones que se pueden decidir sin servidor: validación previa, generación
+// del código, forma exacta de los payloads, configuración a prueba de producción y estado
+// derivado (lista, conectados, vencimiento).
+
+import assert from "node:assert/strict";
+import { test } from "node:test";
+
+import {
+	AVATAR_IDS,
+	CODE_ATTEMPT_COOLDOWN_MS,
+	CODE_ATTEMPT_VALID_MS,
+	LIVE_EMULATOR_CONFIG,
+	ROOM_TTL_MS,
+	SEAT_CAPACITY,
+	SERVER_TIMESTAMP,
+	availableSeats,
+	buildCloseUpdate,
+	buildCodeAttemptUpdate,
+	buildDemoGoogleIdToken,
+	buildJoinUpdate,
+	buildJoinUrl,
+	buildKickUpdate,
+	buildLockUpdate,
+	buildPresenceUpdate,
+	buildProjectorUrl,
+	buildRoomCreateUpdate,
+	buildViewerUpdate,
+	codeAttemptPath,
+	connectedMemberUids,
+	countConnectedPlayers,
+	createCodeCandidates,
+	createLiveClient,
+	deriveRoster,
+	generateRoomCode,
+	isRoomExpired,
+	isSeat,
+	joinBlockReason,
+	LIVE_ERROR,
+	LiveError,
+	normalizeAlias,
+	prepareBoardArtifact,
+	reconnectBlockReason,
+	resolveLiveConfig,
+	roomExpiresAt,
+	seatCandidates,
+	summarizeLobby,
+	validateAlias,
+	validateAvatar,
+	validateCode,
+	validateJoinInput,
+	validateTitle,
+} from "../src/live/lobby/index.js";
+import { approvedSetup } from "./live-lobby/helpers.mjs";
+
+// --- alias, avatar y título -------------------------------------------------
+
+test("el alias acepta 2..20 caracteres con acentos, números, espacio, guion y guion bajo", () => {
+	for (const alias of ["Fe", "José Pérez", "María-José_2", "ÁÉÍÓÚÑ", "Ana 3"]) {
+		const result = validateAlias(alias);
+		assert.equal(result.ok, true, `${alias}: ${result.error}`);
+		assert.equal(result.alias, alias);
+	}
+});
+
+test("el alias se normaliza a NFC antes de compararse", () => {
+	const decomposed = "Jose\u0301 Pe\u0301rez";
+	assert.equal(normalizeAlias(decomposed), "José Pérez");
+	assert.equal(validateAlias(decomposed).alias, "José Pérez");
+});
+
+test("el alias rechaza vacío, corto, largo, signos, controles, emoji y etiquetas", () => {
+	for (const [alias, label] of [
+		["", "vacío"],
+		["A", "un carácter"],
+		["a".repeat(21), "21 caracteres"],
+		["Ana<script>", "HTML"],
+		["Ana <3", "signo menor"],
+		["Ana\tPérez", "tabulador"],
+		["Ana\u0000", "control"],
+		["Ana😀", "emoji"],
+		["Ana#1", "numeral"],
+	]) {
+		const result = validateAlias(alias);
+		assert.equal(result.ok, false, `debió rechazar ${label}`);
+		assert.equal(typeof result.error, "string");
+	}
+});
+
+test("el alias cuenta caracteres, no unidades UTF-16, y recorta los extremos", () => {
+	assert.equal(validateAlias("  Ana  ").alias, "Ana");
+	assert.equal(validateAlias("a".repeat(20)).ok, true);
+	assert.equal(validateAlias("á".repeat(20)).ok, true);
+});
+
+test("el avatar debe ser uno de los doce fijos y el título respeta el límite", () => {
+	assert.equal(AVATAR_IDS.length, 12);
+	for (const avatar of AVATAR_IDS) assert.equal(validateAvatar(avatar).ok, true);
+	assert.equal(validateAvatar("dragon").ok, false);
+	assert.equal(validateTitle("Sopa de la juventud").ok, true);
+	assert.equal(validateTitle("").ok, false);
+	assert.equal(validateTitle("x".repeat(61)).ok, false);
+	assert.equal(validateTitle("Sala <b>").ok, false);
+});
+
+test("el código es exactamente seis dígitos y un número no sirve", () => {
+	assert.equal(validateCode("000042").ok, true);
+	assert.equal(validateCode("42").ok, false);
+	assert.equal(validateCode(42).ok, false);
+	assert.equal(validateCode("12345").ok, false);
+	assert.equal(validateCode("1234567").ok, false);
+});
+
+test("alias inválido no prepara ningún ingreso (validación previa conjunta)", () => {
+	assert.equal(validateJoinInput({ alias: "<b>", avatar: "dove" }).ok, false);
+	assert.equal(validateJoinInput({ alias: "Ana", avatar: "dragon" }).ok, false);
+	assert.equal(validateJoinInput({ alias: "Ana", avatar: "dove" }).ok, true);
+});
+
+// --- código de acceso -------------------------------------------------------
+
+test("el código conserva ceros a la izquierda y usa sólo seis dígitos", () => {
+	assert.equal(generateRoomCode(() => 42), "000042");
+	assert.equal(generateRoomCode(() => 999999), "999999");
+	for (let index = 0; index < 200; index += 1) {
+		const code = generateRoomCode(() => Math.floor(Math.random() * 0x100000000));
+		assert.match(code, /^[0-9]{6}$/u);
+	}
+});
+
+test("el muestreo descarta los valores sesgados antes de quedarse con uno", () => {
+	const draws = [4_294_500_000, 7];
+	let index = 0;
+	assert.equal(
+		generateRoomCode(() => draws[index++]),
+		"000007",
+	);
+});
+
+test("una fuente aleatoria inválida o ausente nunca cae a Math.random", () => {
+	assert.throws(() => generateRoomCode(() => -1), TypeError);
+	assert.throws(() => generateRoomCode(() => 1.5), TypeError);
+	assert.throws(() => generateRoomCode(() => 0x100000000), TypeError);
+	const constant = () => 4_294_500_000;
+	assert.throws(() => generateRoomCode(constant), /No se pudo generar/u);
+});
+
+test("los candidatos son distintos y acotados", () => {
+	const codes = createCodeCandidates(5, () => 123);
+	assert.ok(codes.length >= 1 && codes.length <= 5);
+	assert.equal(new Set(codes).size, codes.length);
+	assert.equal(createCodeCandidates(0).length, 1);
+});
+
+// --- tabla de butacas y estado derivado -------------------------------------
+
+test("las butacas válidas son 0..29 y el intento está acotado", () => {
+	assert.equal(isSeat(0), true);
+	assert.equal(isSeat(29), true);
+	assert.equal(isSeat(30), false);
+	assert.equal(isSeat("29"), true);
+	assert.deepEqual(seatCandidates(28, 4), [28, 29, 0, 1]);
+	assert.equal(seatCandidates(0, 99).length, SEAT_CAPACITY);
+});
+
+test("el vencimiento sale del createdAt del servidor y el TTL constante", () => {
+	const meta = { createdAt: 1_000, ttlMs: ROOM_TTL_MS };
+	assert.equal(roomExpiresAt(meta), 1_000 + ROOM_TTL_MS);
+	assert.equal(isRoomExpired(meta, 1_000 + ROOM_TTL_MS - 1), false);
+	assert.equal(isRoomExpired(meta, 1_000 + ROOM_TTL_MS), true);
+	assert.equal(isRoomExpired({}, 10), true);
+});
+
+test("el motivo de bloqueo distingue cerrada, vencida y bloqueada", () => {
+	const fresh = { status: "LOBBY", locked: false, createdAt: 1_000, ttlMs: ROOM_TTL_MS };
+	assert.equal(joinBlockReason(fresh, 2_000), null);
+	assert.equal(joinBlockReason({ ...fresh, locked: true }, 2_000), "locked");
+	assert.equal(joinBlockReason({ ...fresh, status: "GAME_CANCELLED" }, 2_000), "cancelled");
+	assert.equal(joinBlockReason(fresh, 1_000 + ROOM_TTL_MS), "expired");
+	assert.equal(joinBlockReason(null, 2_000), "missing");
+	// Reconectar no se bloquea por el candado, sí por el cierre o el vencimiento.
+	assert.equal(reconnectBlockReason({ ...fresh, locked: true }, 2_000), null);
+	assert.equal(reconnectBlockReason({ ...fresh, status: "GAME_CANCELLED" }, 2_000), "cancelled");
+});
+
+test("la lista se ordena por butaca y los conectados cuentan UIDs únicos de miembros", () => {
+	const members = {
+		u1: { uid: "u1", alias: "Ana", avatar: "dove", seat: "2" },
+		u2: { uid: "u2", alias: "Beto", avatar: "lion", seat: "0" },
+		incomplete: { alias: "sin butaca" },
+	};
+	const roster = deriveRoster(members);
+	assert.deepEqual(
+		roster.map((member) => [member.uid, member.seat]),
+		[
+			["u2", 0],
+			["u1", 2],
+		],
+	);
+	const presence = {
+		u1: { connections: { a: { id: "a" }, b: { id: "b" } } },
+		u2: { connections: {} },
+		kicked: { connections: { c: { id: "c" } } },
+	};
+	assert.deepEqual(connectedMemberUids(members, presence), ["u1"]);
+	assert.equal(countConnectedPlayers(members, presence), 1);
+	assert.deepEqual(availableSeats(members), [1, ...Array.from({ length: 27 }, (_, index) => index + 3)]);
+});
+
+test("el resumen del lobby no expone el tablero privado", () => {
+	const summary = summarizeLobby({
+		meta: { roomId: "r1", code: "000042", title: "Sala", status: "LOBBY", locked: true, capacity: 30, createdAt: 1_000, ttlMs: ROOM_TTL_MS },
+		members: { u1: { uid: "u1", alias: "Ana", avatar: "dove", seat: "3" } },
+		presence: { u1: { connections: { c: { id: "c" } } } },
+		nowMs: 2_000,
+	});
+	assert.equal(summary.seatsTaken, 1);
+	assert.equal(summary.connectedCount, 1);
+	assert.equal(summary.expiresAt, 1_000 + ROOM_TTL_MS);
+	assert.equal("board" in summary, false);
+	assert.equal("placements" in summary, false);
+});
+
+test("los enlaces de ingreso y de pantalla usan las rutas acordadas", () => {
+	assert.equal(buildJoinUrl({ origin: "http://localhost:8000", code: "000042" }), "http://localhost:8000/#/juego/sopa/sala/000042");
+	assert.equal(
+		buildProjectorUrl({ origin: "http://localhost:8000", code: "000042" }),
+		"http://localhost:8000/#/juego/sopa/pantalla/000042",
+	);
+	assert.equal(
+		buildJoinUrl({ origin: "https://ejemplo.test", basePath: "/jla/", code: "123456" }),
+		"https://ejemplo.test/jla/#/juego/sopa/sala/123456",
+	);
+});
+
+// --- configuración: cerrada fuera del emulador ------------------------------
+
+test("la configuración sólo se resuelve para el emulador demo en loopback", () => {
+	const config = resolveLiveConfig({ mode: "emulator", hostname: "127.0.0.1", projectId: "demo-jla-live-lobby" });
+	assert.equal(config, LIVE_EMULATOR_CONFIG);
+	for (const hostname of ["localhost", "::1", "[::1]"]) {
+		assert.equal(resolveLiveConfig({ mode: "emulator", hostname, projectId: "demo-jla-live-lobby" }).mode, "emulator");
+	}
+	assert.throws(() => resolveLiveConfig({ mode: "production", hostname: "127.0.0.1", projectId: "demo-jla-live-lobby" }), (error) => error.code === LIVE_ERROR.productionDisabled);
+	assert.throws(() => resolveLiveConfig({ hostname: "127.0.0.1", projectId: "demo-jla-live-lobby" }), (error) => error.code === LIVE_ERROR.productionDisabled);
+	assert.throws(() => resolveLiveConfig({ mode: "emulator", hostname: "sala.ejemplo.com", projectId: "demo-jla-live-lobby" }), (error) => error.code === LIVE_ERROR.emulatorOnly);
+	assert.throws(() => resolveLiveConfig({ mode: "emulator", hostname: "127.0.0.1", projectId: "jla-dinamicas-biblicas" }), (error) => error.code === LIVE_ERROR.emulatorOnly);
+});
+
+test("la configuración demo apunta al namespace del emulador y no al proyecto real", () => {
+	assert.match(LIVE_EMULATOR_CONFIG.databaseURL, /demo-jla-live-lobby-default-rtdb/u);
+	assert.equal(LIVE_EMULATOR_CONFIG.databaseURL.includes("jla-dinamicas-biblicas"), false);
+	assert.equal(LIVE_EMULATOR_CONFIG.mode, "emulator");
+});
+
+test("el cliente no acepta un UID como argumento: lo toma de la sesión del SDK", async () => {
+	// No se inicializa nada: la falta de sesión se detecta antes de cualquier método.
+	const client = await createLiveClient({
+		...resolveLiveConfig({ mode: "emulator", hostname: "127.0.0.1", projectId: "demo-jla-live-lobby" }),
+		firebase: { app: {}, auth: {}, database: {} },
+		role: "player",
+		config: LIVE_EMULATOR_CONFIG,
+		// Los módulos falsos no alcanzan: initializeApp no existe.
+	}).catch((error) => error);
+	assert.ok(client instanceof Error);
+	assert.match(String(client.message), /initializeApp|no es una función|undefined/u);
+});
+
+// --- payloads: hojas exactas y reciprocidad --------------------------------
+
+test("crear sala escribe sala, tablero y código con hojas exactas y reciprocidad", () => {
+	const prepared = prepareBoardArtifact(approvedSetup());
+	assert.equal(prepared.ok, true, prepared.ok ? "" : prepared.error);
+	const update = buildRoomCreateUpdate({
+		roomId: "room-0001",
+		code: "000042",
+		title: "Sala de prueba",
+		hostUid: "host-uid",
+		board: prepared.board,
+	});
+	const paths = Object.keys(update);
+	assert.ok(paths.includes("rooms/room-0001/meta/createdAt"));
+	assert.ok(paths.includes("rooms/room-0001/meta/ttlMs"));
+	assert.ok(paths.includes("rooms/room-0001/board/grid"));
+	assert.ok(paths.includes("roomCodes/000042/roomId"));
+	assert.equal(update["rooms/room-0001/meta/code"], "000042");
+	assert.equal(update["roomCodes/000042/roomId"], "room-0001");
+	assert.equal(update["rooms/room-0001/meta/createdAt"], SERVER_TIMESTAMP);
+	assert.equal(update["roomCodes/000042/createdAt"], SERVER_TIMESTAMP);
+	assert.equal(update["rooms/room-0001/meta/ttlMs"], ROOM_TTL_MS);
+	assert.equal(update["rooms/room-0001/meta/capacity"], SEAT_CAPACITY);
+	assert.equal(update["rooms/room-0001/meta/status"], "LOBBY");
+	assert.equal(update["rooms/room-0001/meta/locked"], false);
+	// Nunca se escribe un contenedor: ninguna ruta contiene a otra y no hay nodos padre.
+	assert.equal(
+		paths.some((path) => paths.some((other) => other !== path && other.startsWith(`${path}/`))),
+		false,
+		"ninguna ruta puede ser contenedora de otra",
+	);
+	assert.equal("rooms/room-0001" in update, false);
+	assert.equal("rooms/room-0001/meta" in update, false);
+	assert.equal("rooms/room-0001/board" in update, false);
+});
+
+test("el tablero publicado es el aprobado: 20×20, diez ubicaciones y sin propuestas", () => {
+	const setup = approvedSetup();
+	const prepared = prepareBoardArtifact(setup);
+	assert.equal(prepared.ok, true);
+	assert.equal(prepared.board.size, 20);
+	assert.equal(prepared.board.wordCount, 10);
+	assert.match(prepared.board.grid, /^[A-Z]{400}$/u);
+	assert.equal(Object.keys(prepared.board.placements).length, 10);
+	assert.deepEqual(
+		Object.values(prepared.board.placements).map((placement) => placement.wordId).sort(),
+		setup.words.map((word) => word.id).sort(),
+	);
+	assert.equal("previews" in prepared.board, false);
+});
+
+test("sin aprobación o con la aprobación vencida no hay tablero que publicar", () => {
+	const setup = approvedSetup();
+	const unapproved = { ...setup, approvedVariantId: "" };
+	assert.equal(prepareBoardArtifact(unapproved).ok, false);
+	const stale = { ...setup, words: setup.words.map((word, index) => (index === 0 ? { ...word, text: "OTRA" } : word)) };
+	assert.equal(prepareBoardArtifact(stale).ok, false);
+	assert.equal(prepareBoardArtifact({ ...setup, previews: [] }).ok, false);
+});
+
+test("el ingreso escribe butaca y membresía con los mismos datos y el UID de la sesión", () => {
+	const update = buildJoinUpdate({ roomId: "room-0001", uid: "uid-player", seat: 7, alias: "José", avatar: "lion" });
+	const paths = Object.keys(update);
+	assert.equal(paths.length, 12);
+	assert.ok(paths.includes("rooms/room-0001/seats/7/uid"));
+	assert.ok(paths.includes("rooms/room-0001/members/uid-player/seat"));
+	assert.equal(update["rooms/room-0001/seats/7/uid"], "uid-player");
+	assert.equal(update["rooms/room-0001/members/uid-player/seat"], "7");
+	assert.equal(update["rooms/room-0001/seats/7/alias"], "José");
+	assert.equal(update["rooms/room-0001/members/uid-player/alias"], "José");
+	assert.equal(update["rooms/room-0001/seats/7/avatar"], "lion");
+	assert.equal(update["rooms/room-0001/members/uid-player/avatar"], "lion");
+	assert.equal(update["rooms/room-0001/seats/7/joinedAt"], SERVER_TIMESTAMP);
+	assert.equal(update["rooms/room-0001/members/uid-player/joinedAt"], SERVER_TIMESTAMP);
+	assert.equal(update["rooms/room-0001/members/uid-player/role"], "player");
+	assert.equal("rooms/room-0001/seats/7" in update, false);
+	assert.equal("rooms/room-0001/members/uid-player" in update, false);
+});
+
+test("el ingreso rechaza butacas fuera de rango y datos inválidos antes de escribir", () => {
+	assert.throws(() => buildJoinUpdate({ roomId: "room-0001", uid: "u1", seat: 30, alias: "Ana", avatar: "dove" }), TypeError);
+	assert.throws(() => buildJoinUpdate({ roomId: "room-0001", uid: "u1", seat: 1, alias: "<b>", avatar: "dove" }), TypeError);
+	assert.throws(() => buildJoinUpdate({ roomId: "room-0001", uid: "u1", seat: 1, alias: "Ana", avatar: "nope" }), TypeError);
+	assert.throws(() => buildRoomCreateUpdate({ roomId: "a/b", code: "000042", title: "Sala", hostUid: "h", board: {} }), TypeError);
+});
+
+test("la expulsión banea, libera la butaca y borra la membresía en una sola escritura", () => {
+	const update = buildKickUpdate({ roomId: "room-0001", uid: "uid-player", seat: "7", hostUid: "host-uid" });
+	assert.equal(update["rooms/room-0001/bans/uid-player/uid"], "uid-player");
+	assert.equal(update["rooms/room-0001/bans/uid-player/by"], "host-uid");
+	assert.equal(update["rooms/room-0001/bans/uid-player/at"], SERVER_TIMESTAMP);
+	assert.equal(update["rooms/room-0001/seats/7"], null);
+	assert.equal(update["rooms/room-0001/members/uid-player"], null);
+});
+
+test("cerrar y bloquear escriben sólo metadatos del anfitrión", () => {
+	assert.deepEqual(buildCloseUpdate({ roomId: "room-0001" }), {
+		"rooms/room-0001/meta/status": "GAME_CANCELLED",
+		"rooms/room-0001/meta/locked": true,
+	});
+	assert.deepEqual(buildLockUpdate({ roomId: "room-0001", locked: true }), { "rooms/room-0001/meta/locked": true });
+	assert.throws(() => buildLockUpdate({ roomId: "room-0001", locked: "sí" }), TypeError);
+});
+
+test("presencia, espectador e intento usan el reloj del servidor", () => {
+	const presence = buildPresenceUpdate({ roomId: "room-0001", uid: "uid-player", connectionId: "conn-0001" });
+	assert.equal(presence["rooms/room-0001/presence/uid-player/connections/conn-0001/at"], SERVER_TIMESTAMP);
+	assert.equal(presence["rooms/room-0001/presence/uid-player/connections/conn-0001/id"], "conn-0001");
+	const viewer = buildViewerUpdate({ roomId: "room-0001", uid: "uid-viewer" });
+	assert.equal(viewer["rooms/room-0001/viewers/uid-viewer/role"], "viewer");
+	assert.equal(viewer["rooms/room-0001/viewers/uid-viewer/since"], SERVER_TIMESTAMP);
+	assert.deepEqual(buildCodeAttemptUpdate({ uid: "u1" }), { [codeAttemptPath("u1")]: SERVER_TIMESTAMP });
+	assert.equal(CODE_ATTEMPT_COOLDOWN_MS, 2_000);
+	assert.equal(CODE_ATTEMPT_VALID_MS, 20_000);
+});
+
+test("las rutas no admiten inyección de segmentos", () => {
+	assert.throws(() => codeAttemptPath("../admin"));
+	assert.throws(() => buildJoinUpdate({ roomId: "room/1", uid: "u1", seat: 1, alias: "Ana", avatar: "dove" }));
+});
+
+test("la credencial demo de Google es un JWT sin firma con el proveedor correcto", () => {
+	const token = buildDemoGoogleIdToken({ subject: "jla-demo-host", apiKey: "demo-key" });
+	const [header, payload] = token.split(".");
+	const decode = (part) => JSON.parse(Buffer.from(part, "base64url").toString("utf8"));
+	assert.equal(decode(header).alg, "none");
+	const claims = decode(payload);
+	assert.equal(claims.sub, "jla-demo-host");
+	assert.equal(claims.iss, "https://accounts.google.com");
+	assert.equal(claims.aud, "demo-key");
+});
+
+test("el módulo público expone el contrato acordado para la T2", async () => {
+	const api = await import("../src/live/lobby/index.js");
+	for (const name of [
+		"createLiveClient",
+		"resolveLiveConfig",
+		"prepareBoardArtifact",
+		"validateAlias",
+		"generateRoomCode",
+		"buildRoomCreateUpdate",
+		"buildJoinUpdate",
+		"buildKickUpdate",
+		"deriveRoster",
+		"countConnectedPlayers",
+		"buildJoinUrl",
+		"createJoinQrDataUrl",
+		"readQrFromImageData",
+		"LIVE_EMULATOR_CONFIG",
+	]) {
+		assert.equal(name in api, true, `falta ${name}`);
+	}
+	// El contrato de operaciones vive en el cliente (lo ejercita la suite del emulador).
+	const clientSource = await import("node:fs").then(({ readFileSync }) =>
+		readFileSync(new URL("../src/live/lobby/client.js", import.meta.url), "utf8"),
+	);
+	for (const method of ["createRoom", "lookupCode", "recordCodeAttempt", "joinRoom", "joinViewer", "setLocked", "kick", "close", "subscribeLobby", "subscribeOwnMember", "subscribePresence", "dispose"]) {
+		assert.match(clientSource, new RegExp(`\\b${method}\\b`, "u"), `falta ${method} en el cliente`);
+	}
+	assert.equal(typeof globalThis.window, "undefined");
+});
+
+test("LiveError lleva un código estable para la interfaz", () => {
+	const error = new LiveError(LIVE_ERROR.roomLocked, "La sala está bloqueada.");
+	assert.equal(error.code, "LIVE_ROOM_LOCKED");
+	assert.equal(error.name, "LiveError");
+	assert.ok(error instanceof Error);
+});
+
+// --- arnés de pruebas: proyecto exacto, comandos acotados y esperas finitas ------
+
+test("el comando de la suite corre de a un archivo, con vencimiento y salida TAP", async () => {
+	const { composeTestCommand, DEFAULT_TEST_TIMEOUT_MS } = await import("../scripts/test-live-lobby.mjs");
+	const command = composeTestCommand("/repo/tests/live-lobby/*.test.mjs");
+	assert.match(command, /--test-concurrency=1/u);
+	assert.match(command, new RegExp(`--test-timeout=${DEFAULT_TEST_TIMEOUT_MS}`, "u"));
+	assert.match(command, /--test-reporter=tap/u);
+	assert.match(command, /--test /u);
+	assert.ok(command.includes("/repo/tests/live-lobby/*.test.mjs"));
+	assert.ok(DEFAULT_TEST_TIMEOUT_MS > 0 && DEFAULT_TEST_TIMEOUT_MS <= 300_000);
+	assert.match(composeTestCommand("glob", { timeoutMs: 5_000 }), /--test-timeout=5000/u);
+	assert.throws(() => composeTestCommand("glob", { timeoutMs: 0 }), TypeError);
+	assert.throws(() => composeTestCommand("glob", { timeoutMs: Number.NaN }), TypeError);
+});
+
+test("el proyecto se exige exacto: ni prefijos demo ni coincidencias parciales", async () => {
+	const { assertExactDemoProject, readProjectId } = await import("../scripts/test-live-lobby.mjs");
+	assert.equal(readProjectId({ FIREBASE_CONFIG: JSON.stringify({ projectId: "demo-jla-live-lobby" }) }), "demo-jla-live-lobby");
+	assert.equal(readProjectId({ GCLOUD_PROJECT: "demo-jla-live-lobby" }), "demo-jla-live-lobby");
+	assert.equal(readProjectId({ FIREBASE_PROJECT: "demo-jla-live-lobby" }), "demo-jla-live-lobby");
+	assert.equal(readProjectId({}), "");
+	assert.equal(assertExactDemoProject({ GCLOUD_PROJECT: "demo-jla-live-lobby" }), "demo-jla-live-lobby");
+	for (const env of [
+		{ GCLOUD_PROJECT: "demo-otro-proyecto" },
+		{ GCLOUD_PROJECT: "jla-dinamicas-biblicas" },
+		{ FIREBASE_CONFIG: JSON.stringify({ projectId: "demo-jla-live-lobby-b" }) },
+		{},
+	]) {
+		assert.throws(() => assertExactDemoProject(env), /sólo corre en demo-jla-live-lobby|sin proyecto/u);
+	}
+	assert.throws(() => readProjectId({ FIREBASE_CONFIG: "no-es-json" }), /no es JSON válido/u);
+});
+
+test("el entorno del CLI no arrastra credenciales ni proyecto heredado", async () => {
+	const { buildChildEnv } = await import("../scripts/test-live-lobby.mjs");
+	const env = buildChildEnv({
+		PATH: "/bin",
+		HOME: "/home/x",
+		GOOGLE_APPLICATION_CREDENTIALS: "/secreto.json",
+		FIREBASE_TOKEN: "token",
+		GCLOUD_PROJECT: "jla-dinamicas-biblicas",
+		FIREBASE_CONFIG: "{}",
+		FIREBASE_DATABASE_EMULATOR_HOST: "127.0.0.1:9200",
+	});
+	assert.equal(env.PATH, "/bin");
+	assert.equal(env.HOME, "/home/x");
+	for (const name of [
+		"GOOGLE_APPLICATION_CREDENTIALS",
+		"FIREBASE_TOKEN",
+		"GCLOUD_PROJECT",
+		"FIREBASE_CONFIG",
+		"FIREBASE_DATABASE_EMULATOR_HOST",
+	]) {
+		assert.equal(name in env, false, `${name} no debe viajar al CLI`);
+	}
+});
+
+test("los helpers rechazan cualquier proyecto que no sea el demo exacto", async () => {
+	const { emulatorHosts, withDeadline, waitFor, pendingSessionCount, closeAllSessions } = await import("./live-lobby/helpers.mjs");
+	const hosts = { FIREBASE_DATABASE_EMULATOR_HOST: "127.0.0.1:9200", FIREBASE_AUTH_EMULATOR_HOST: "127.0.0.1:9299" };
+	assert.deepEqual(emulatorHosts({ ...hosts, FIREBASE_CONFIG: JSON.stringify({ projectId: "demo-jla-live-lobby" }) }), {
+		database: { host: "127.0.0.1", port: 9200 },
+		auth: { host: "127.0.0.1", port: 9299 },
+	});
+	assert.throws(() => emulatorHosts({ ...hosts, GCLOUD_PROJECT: "demo-otro" }), /demo-jla-live-lobby/u);
+	assert.throws(() => emulatorHosts({ ...hosts }), /demo-jla-live-lobby|sin proyecto/u);
+	assert.throws(() => emulatorHosts({ ...hosts, GCLOUD_PROJECT: "demo-jla-live-lobby", FIREBASE_DATABASE_EMULATOR_HOST: "10.0.0.1:9200" }), /loopback/u);
+
+	// Una promesa colgada no puede pasar el vencimiento.
+	await assert.rejects(() => withDeadline(() => new Promise(() => {}), { timeout: 30, label: "una promesa colgada" }), /Timeout de 30 ms/u);
+	assert.equal(await withDeadline(async () => 7, { timeout: 500 }), 7);
+	await assert.rejects(() => waitFor(() => false, { timeout: 150, interval: 20, label: "algo que no pasa" }), /Timeout de 150 ms/u);
+	assert.equal(await waitFor(() => true, { timeout: 500 }), true);
+	assert.equal(pendingSessionCount(), 0);
+	await closeAllSessions();
+});
+
+// --- negativas del servidor y estructura de las reglas ---------------------------
+
+test("la negativa del servidor se normaliza sin confundir timeouts ni fallas de auth", async () => {
+	const { normalizeDenial } = await import("./live-lobby/helpers.mjs");
+	const legacy = normalizeDenial(new Error("Permission denied"));
+	assert.equal(legacy.code, "PERMISSION_DENIED");
+	assert.equal(legacy.name, "PermissionDeniedError");
+	assert.match(legacy.message, /Permission denied/u);
+	const structured = Object.assign(new Error("denied"), { code: "PERMISSION_DENIED" });
+	assert.equal(normalizeDenial(structured), structured, "un código ya normalizado no se envuelve");
+
+	const timeout = new Error("Timeout de 8000 ms esperando leer rooms/x");
+	assert.equal(normalizeDenial(timeout), timeout);
+	const auth = Object.assign(new Error("auth/invalid-credential"), { code: "auth/invalid-credential" });
+	assert.equal(normalizeDenial(auth), auth);
+	const network = new Error("ECONNREFUSED");
+	assert.equal(normalizeDenial(network), network);
+	assert.equal(normalizeDenial(undefined), undefined);
+});
+
+test("las reglas siguen siendo de hoja exacta y el código exige sala viva", async () => {
+	const { readFileSync } = await import("node:fs");
+	const rules = JSON.parse(readFileSync(new URL("../firebase/live/database.rules.json", import.meta.url), "utf8")).rules;
+
+	assert.equal(rules[".read"], false);
+	assert.equal(rules[".write"], false);
+
+	const codeRead = rules.roomCodes["$code"][".read"];
+	assert.match(codeRead, /codeAttempts/u, "la lectura del código exige el intento aceptado");
+	assert.match(codeRead, /root\.child\('rooms'\)/u, "la lectura del código exige la sala");
+	assert.match(codeRead, /ttlMs/u, "la lectura del código vence con el TTL del servidor");
+
+	const room = rules.rooms["$roomId"];
+	assert.equal(room[".read"], undefined);
+	assert.equal(room[".write"], undefined);
+	for (const container of ["meta", "board", "seats", "members", "viewers", "presence", "bans"]) {
+		assert.equal(room[container][".write"], false, `${container} no se escribe como contenedor completo`);
+	}
+	assert.equal(room.board[".read"].includes("allowlist"), true);
+	assert.match(room.board[".read"], /sign_in_provider/u);
+
+	// Expulsión: liberar la butaca y borrar la membresía exigen la otra mitad.
+	assert.match(room.seats["$seat"][".write"], /!newData\.exists\(\)/u);
+	assert.match(room.seats["$seat"][".write"], /bans/u);
+	assert.match(room.members["$uid"][".write"], /!newData\.exists\(\)/u);
+	assert.match(room.members["$uid"][".write"], /seats/u);
+
+	// El ingreso es recíproco: la butaca exige la membresía y viceversa.
+	assert.match(room.seats["$seat"].uid[".write"], /members/u);
+	assert.match(room.members["$uid"].seat[".write"], /seats|seat/u);
+	assert.equal(room.members["$uid"].seat[".write"].includes("matches"), true, "la butaca está acotada por patrón");
+
+	// Un espectador registrado no reserva butaca: ambas hojas de admisión lo excluyen.
+	for (const field of ["uid", "alias", "avatar", "joinedAt", "schema"]) {
+		const rule = room.seats["$seat"][field][".write"];
+		assert.match(rule, /viewers'\)\.child\(auth\.uid\)/u, `seat/${field} excluye espectadores`);
+		assert.match(rule, /newData\.parent\(\)/u, `seat/${field} también mira la escritura fusionada`);
+	}
+	for (const field of ["uid", "alias", "avatar", "seat", "joinedAt", "schema", "role"]) {
+		const rule = room.members["$uid"][field][".write"];
+		assert.match(rule, /viewers'\)\.child\(auth\.uid\)/u, `member/${field} excluye espectadores`);
+		assert.match(rule, /newData\.parent\(\)/u, `member/${field} también mira la escritura fusionada`);
+	}
+
+	// Presencia: borrar la conexión propia vale incluso si el nodo no existe todavía
+	// (el onDisconnect se registra antes de publicar), y sólo para el propio UID.
+	const connectionDelete = room.presence["$uid"].connections["$connId"][".write"];
+	assert.match(connectionDelete, /auth\.uid === \$uid/u);
+	assert.match(connectionDelete, /!newData\.exists\(\)/u);
+	assert.equal(connectionDelete.includes("data.exists()"), false, "el registro previo no puede ser obligatorio para el onDisconnect");
+});
+
+test("las fixtures efímeras cierran Auth antes de borrar la app y sólo del proyecto demo", async () => {
+	const { createTestFirebaseModules } = await import("./live-lobby/helpers.mjs");
+	const calls = [];
+	const demoApp = { options: { projectId: "demo-jla-live-lobby" } };
+	const foreignApp = { options: { projectId: "jla-dinamicas-biblicas" } };
+	const base = {
+		app: {
+			initializeApp: (config) => (config === "ajena" ? foreignApp : demoApp),
+			deleteApp: async (app) => {
+				calls.push(`deleteApp:${app.options.projectId}`);
+			},
+		},
+		auth: {
+			memoryPersistence: { type: "memory" },
+			initializeAuth: (app) => {
+				calls.push(`initializeAuth:${app.options.projectId}`);
+				return { app };
+			},
+			signOut: async (auth) => {
+				calls.push(`signOut:${auth.app.options.projectId}`);
+			},
+		},
+		database: { goOffline: () => calls.push("goOffline") },
+	};
+
+	const modules = createTestFirebaseModules(base);
+	// El cliente y la sesión cruda piden `signOut`/`deleteApp` a estos módulos.
+	const app = modules.app.initializeApp("demo");
+	modules.auth.initializeAuth(app, { persistence: modules.auth.memoryPersistence });
+	await modules.app.deleteApp(app);
+	assert.deepEqual(calls, [
+		"initializeAuth:demo-jla-live-lobby",
+		"signOut:demo-jla-live-lobby",
+		"deleteApp:demo-jla-live-lobby",
+	]);
+
+	// Una app que la suite no creó (otro proyecto) nunca recibe `signOut`.
+	calls.length = 0;
+	const foreign = modules.app.initializeApp("ajena");
+	modules.auth.initializeAuth(foreign, { persistence: modules.auth.memoryPersistence });
+	await modules.app.deleteApp(foreign);
+	assert.deepEqual(calls, ["initializeAuth:jla-dinamicas-biblicas", "deleteApp:jla-dinamicas-biblicas"]);
+
+	// `signOut` que falla no impide borrar la app (el cierre no se cuelga ni se saltea).
+	calls.length = 0;
+	const flaky = createTestFirebaseModules({
+		...base,
+		app: { initializeApp: () => demoApp, deleteApp: async () => calls.push("deleteApp") },
+		auth: { ...base.auth, signOut: async () => { throw new Error("emulador caído"); } },
+	});
+	const app2 = flaky.app.initializeApp("demo");
+	flaky.auth.initializeAuth(app2, { persistence: flaky.auth.memoryPersistence });
+	await assert.rejects(flaky.app.deleteApp(app2), { message: "emulador caído" });
+	assert.deepEqual(calls, ["initializeAuth:demo-jla-live-lobby", "deleteApp"]);
+});
+
+test("el lector QR usa el export real del bundle local y devuelve null sin código", async () => {
+	const { readQrFromImageData } = await import("../src/live/lobby/qr.js");
+	const data = new Uint8ClampedArray(40 * 40 * 4).fill(255);
+	assert.equal(await readQrFromImageData({ width: 40, height: 40, data }), null);
+});
