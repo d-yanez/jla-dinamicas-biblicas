@@ -4,17 +4,19 @@
 // acepta un UID como argumento. El servidor vuelve a comprobarlo todo: las reglas de
 // `firebase/live/database.rules.json` son la autoridad y este cliente no las reemplaza.
 //
-// Modo: sólo emulador local. `createLiveClient` resuelve la configuración con
-// `resolveLiveConfig`, que falla cerrada fuera de loopback o del proyecto demo, e
-// inicializa Auth/Database contra el emulador de forma síncrona, antes de cualquier
-// `await` posterior.
+// Dos modos, decididos por `resolveLiveMode` y verificados por `assertLiveConfig`:
+// - `emulator`: emuladores locales y credencial Google *falsa* sólo para el emulador.
+// - `publico`: la base real, sin ninguna llamada a emuladores, con Google real
+//   (`signInWithPopup`, o `signInWithRedirect` si el popup está bloqueado). Ese modo sólo
+//   existe cuando el sitio publicado está en el origen exacto y el interruptor de
+//   compilación está encendido; hoy falla cerrado.
 
 import { createId } from "../../core/ids.js";
 import { validateAvatar, validateCode, validateJoinInput, validateTitle } from "./alias.js";
 import { prepareBoardArtifact } from "./board.js";
 import { prepareRound, scoreReceipt, selectionKey } from "../round/model.js";
 import { createCodeCandidates } from "./codes.js";
-import { assertEmulatorConfig, resolveLiveConfig } from "./config.js";
+import { assertLiveConfig, resolveLiveMode } from "./config.js";
 import { LIVE_ERROR, LiveError, isPermissionDenied, toLiveError } from "./errors.js";
 import { loadLiveFirebase } from "./firebase.js";
 import {
@@ -75,6 +77,27 @@ const ROLE_PERSISTENCE = Object.freeze({
 	viewer: "inMemoryPersistence",
 });
 
+/**
+ * Errores de Auth de Google en los que el popup no está disponible (móvil, bloqueo del
+ * navegador): se reintenta con redireccionamiento. Cualquier otro error no redirige.
+ */
+const POPUP_REDIRECT_FALLBACK_CODES = Object.freeze([
+	"auth/popup-blocked",
+	"auth/operation-not-supported-in-this-environment",
+]);
+
+/**
+ * Mensaje para el anfitrión cuya cuenta no está en `allowlist/<uid>`. El cliente **nunca**
+ * escribe esa lista: la habilita la persona dueña del proyecto desde la consola.
+ */
+export function hostAllowlistMessage({ mode, uid } = {}) {
+	const shown = typeof uid === "string" && uid.length > 0 ? uid : "(sin sesión)";
+	if (mode === "publico") {
+		return `Tu cuenta de Google no está en la lista de anfitriones autorizados. Tu UID es ${shown}. Para habilitarla, la persona dueña del proyecto entra a la consola de Firebase (Realtime Database → Datos), crea allowlist/${shown} con el valor true y volvés a intentar. La aplicación no escribe esta lista: el permiso lo da sólo el servidor.`;
+	}
+	return "La cuenta demo no está habilitada. Ejecutá node scripts/seed-live-lobby-emulators.mjs en tu entorno local y volvé a intentar.";
+}
+
 function base64UrlEncode(text) {
 	const bytes = new TextEncoder().encode(text);
 	let binary = "";
@@ -114,7 +137,10 @@ const contextsBySdk = new WeakMap();
 /**
  * Crea el cliente del lobby.
  *
- * `options`: `{ mode, hostname, projectId, role, instanceKey, firebase, randomUint32 }`.
+ * `options`: `{ mode, hostname, origin, basePath, projectId, role, instanceKey, firebase, randomUint32, config }`.
+ * - `mode`/`hostname`/`origin`/`basePath`: se resuelven con `resolveLiveMode`. En el navegador
+ *   `origin`/`basePath` salen de `location`; el emulador sólo mira `hostname` y `projectId`.
+ * - `config`: configuración ya resuelta (pruebas del SDK y del emulador); igual se verifica.
  * - `instanceKey`: optional explicit device/context key; default is stable per project/role.
  * - `role`: `admin` (persistencia de sesión del navegador), `player` (persistencia local)
  *   o `viewer` (sólo memoria).
@@ -122,7 +148,8 @@ const contextsBySdk = new WeakMap();
  *   bundle local; en las pruebas se inyecta el SDK real.
  */
 export async function createLiveClient(options = {}) {
-	const config = assertEmulatorConfig(options.config ?? resolveLiveConfig(options));
+	const config = assertLiveConfig(options.config ?? resolveLiveMode(options));
+	const publicMode = config.mode === "publico";
 	const firebase = options.firebase ?? (await loadLiveFirebase());
 	const role = options.role ?? "player";
 	const persistenceName = ROLE_PERSISTENCE[role];
@@ -150,14 +177,22 @@ export async function createLiveClient(options = {}) {
 	}
 	if (!context) {
 		const app = firebase.app.initializeApp(
-			{ apiKey: config.apiKey, authDomain: config.authDomain, projectId: config.projectId, databaseURL: config.databaseURL },
+			{
+				apiKey: config.apiKey,
+				authDomain: config.authDomain,
+				projectId: config.projectId,
+				databaseURL: config.databaseURL,
+				...(config.appId ? { appId: config.appId } : {}),
+			},
 			appName,
 		);
 		try {
 			const auth = firebase.auth.initializeAuth(app, { persistence: firebase.auth[persistenceName] });
-			firebase.auth.connectAuthEmulator(auth, config.authEmulatorUrl, { disableWarnings: true });
+			// Los emuladores se conectan sólo en modo emulador: en modo público no hay ninguna
+			// llamada a `connectAuthEmulator`/`connectDatabaseEmulator`.
+			if (!publicMode) firebase.auth.connectAuthEmulator(auth, config.authEmulatorUrl, { disableWarnings: true });
 			const database = firebase.database.getDatabase(app);
-			firebase.database.connectDatabaseEmulator(database, config.databaseEmulator.host, config.databaseEmulator.port);
+			if (!publicMode) firebase.database.connectDatabaseEmulator(database, config.databaseEmulator.host, config.databaseEmulator.port);
 			context = { app, auth, database, references: 0, closing: null };
 			contexts.set(appName, context);
 		} catch (error) {
@@ -219,6 +254,22 @@ export async function createLiveClient(options = {}) {
 	};
 
 	async function signInHost({ subject = "jla-demo-host" } = {}) {
+		if (publicMode) {
+			// Google real: popup y, si el navegador lo bloquea (móvil), redireccionamiento.
+			const provider = new firebase.auth.GoogleAuthProvider();
+			try {
+				const result = await firebase.auth.signInWithPopup(auth, provider);
+				return { uid: result.user.uid, provider: "google.com", redirected: false };
+			} catch (error) {
+				if (!POPUP_REDIRECT_FALLBACK_CODES.includes(error?.code)) {
+					throw toLiveError(error, LIVE_ERROR.unavailable, "No se pudo iniciar sesión con Google. Probá de nuevo o abrí la página en otro navegador.");
+				}
+			}
+			await firebase.auth.signInWithRedirect(auth, provider);
+			// Después del redireccionamiento la sesión se completa al volver: el UID puede
+			// llegar vacío y se lee de `auth.currentUser` cuando la página se recarga.
+			return { uid: auth.currentUser?.uid ?? "", provider: "google.com", redirected: true };
+		}
 		const token = buildDemoGoogleIdToken({ subject, apiKey: config.apiKey });
 		const credential = firebase.auth.GoogleAuthProvider.credential(token, "demo-access-token");
 		const result = await firebase.auth.signInWithCredential(auth, credential);
@@ -359,7 +410,8 @@ export async function createLiveClient(options = {}) {
 		const validTitle = validateTitle(title);
 		if (!validTitle.ok) throw new LiveError(LIVE_ERROR.invalidTitle, validTitle.error);
 		if (!(await isAllowlisted())) {
-			throw new LiveError(LIVE_ERROR.notHost, "Esta sesión no está habilitada como administrador de salas.");
+			// Nunca se auto-habilita: el mensaje trae el UID y la ruta que habilita el dueño.
+			throw new LiveError(LIVE_ERROR.notHost, hostAllowlistMessage({ mode: config.mode, uid }));
 		}
 		await sweepHostRooms(uid);
 		const codes = createCodeCandidates(CODE_COLLISION_RETRIES, randomUint32);

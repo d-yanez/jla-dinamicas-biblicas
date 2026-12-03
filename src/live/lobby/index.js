@@ -2,7 +2,8 @@
 //
 // Módulos puros (sin red, sin `window`, sin `localStorage`): los alias, las rutas, los
 // códigos, el tablero y el estado derivado. El SDK real se carga de forma perezosa en
-// `createLiveClient`, y sólo contra el emulador local.
+// `createLiveClient`. Hay dos modos: `emulator` (emuladores locales) y `publico` (sitio
+// publicado, sólo con el interruptor de compilación encendido; hoy falla cerrado).
 
 export {
 	ALIAS_MAX_LENGTH,
@@ -16,7 +17,7 @@ export {
 	validateTitle,
 } from "./alias.js";
 export { boardWordList, prepareBoardArtifact } from "./board.js";
-export { buildDemoGoogleIdToken, createLiveClient, resumeMembership } from "./client.js";
+export { buildDemoGoogleIdToken, createLiveClient, hostAllowlistMessage, resumeMembership } from "./client.js";
 export { CODE_DIGITS, createCodeCandidates, generateRoomCode } from "./codes.js";
 export {
 	LIVE_DEMO_DATABASE_NAMESPACE,
@@ -24,9 +25,20 @@ export {
 	LIVE_EMULATOR_CONFIG,
 	LIVE_EMULATOR_PORTS,
 	LIVE_LOOPBACK_HOSTS,
+	LIVE_PAGES_BASE_PATH,
+	LIVE_PAGES_ORIGIN,
+	LIVE_PUBLIC_CONFIG,
+	LIVE_PUBLIC_DATABASE_NAMESPACE,
+	LIVE_PUBLIC_DISABLED_MESSAGE,
+	LIVE_PUBLIC_ENABLED,
+	LIVE_PUBLIC_PROJECT_ID,
 	assertEmulatorConfig,
+	assertLiveConfig,
 	isLoopbackHostname,
+	isPagesSite,
 	resolveLiveConfig,
+	resolveLiveMode,
+	resolvePublicLiveConfig,
 } from "./config.js";
 export { LIVE_ERROR, LiveError, isPermissionDenied, toLiveError } from "./errors.js";
 export { loadLiveFirebase, loadLiveQr } from "./firebase.js";

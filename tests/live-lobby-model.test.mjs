@@ -267,6 +267,346 @@ test("el cliente no acepta un UID como argumento: lo toma de la sesión del SDK"
 	assert.match(String(client.message), /initializeApp|no es una función|undefined/u);
 });
 
+// --- modo público (T3): interruptor apagado, origen exacto y Google real ----
+
+// Origen y ruta publicados del proyecto, tal como los documenta el README
+// (`https://d-yanez.github.io/jla-dinamicas-biblicas/`).
+const PAGES_ORIGIN = "https://d-yanez.github.io";
+const PAGES_BASE_PATH = "/jla-dinamicas-biblicas/";
+
+const loadConfig = () => import("../src/live/lobby/config.js");
+const loadClient = () => import("../src/live/lobby/client.js");
+
+/** Devuelve el error lanzado por una función síncrona, o `null` si no lanzó. */
+function thrown(run) {
+	try {
+		run();
+		return null;
+	} catch (error) {
+		return error;
+	}
+}
+
+/**
+ * SDK falso que registra cada llamada: ninguna prueba de este bloque toca la red ni el
+ * SDK real. `values` simula las lecturas de la base y `writes` las escrituras.
+ */
+function recordingSdk({ uid = "goog-uid-1", popupError, values = {} } = {}) {
+	const calls = [];
+	const configs = [];
+	const writes = [];
+	const state = { currentUser: null };
+	const databaseRef = {};
+	const appRef = { options: {} };
+	class GoogleAuthProvider {
+		constructor() { calls.push("newGoogleAuthProvider"); }
+		static credential(token, accessToken) { calls.push("googleCredential"); return { token, accessToken }; }
+	}
+	const auth = {
+		browserSessionPersistence: { type: "browserSession" },
+		browserLocalPersistence: { type: "browserLocal" },
+		inMemoryPersistence: { type: "memory" },
+		GoogleAuthProvider,
+		initializeAuth() { calls.push("initializeAuth"); return auth; },
+		connectAuthEmulator(_auth, url) { calls.push(`connectAuthEmulator:${url}`); },
+		signInWithCredential() {
+			calls.push("signInWithCredential");
+			state.currentUser = { uid, providerData: [{ providerId: "google.com" }] };
+			return Promise.resolve({ user: state.currentUser });
+		},
+		signInWithPopup() {
+			calls.push("signInWithPopup");
+			if (popupError) return Promise.reject(popupError);
+			state.currentUser = { uid, providerData: [{ providerId: "google.com" }] };
+			return Promise.resolve({ user: state.currentUser });
+		},
+		signInWithRedirect() { calls.push("signInWithRedirect"); return Promise.resolve(); },
+		signInAnonymously() {
+			calls.push("signInAnonymously");
+			state.currentUser = { uid: "anon-uid", providerData: [] };
+			return Promise.resolve({ user: state.currentUser });
+		},
+	};
+	Object.defineProperty(auth, "currentUser", { get: () => state.currentUser });
+	const database = {
+		getDatabase() { calls.push("getDatabase"); return databaseRef; },
+		connectDatabaseEmulator(_db, host, port) { calls.push(`connectDatabaseEmulator:${host}:${port}`); },
+		ref(_db, path) { return { path: path ?? "" }; },
+		get(reference) { return Promise.resolve({ val: () => values[reference.path] ?? null }); },
+		update(reference, payload) { writes.push({ path: reference.path ?? "", payload }); return Promise.resolve(); },
+		goOffline() { calls.push("goOffline"); },
+	};
+	return {
+		calls,
+		configs,
+		writes,
+		state,
+		sdk: {
+			app: {
+				initializeApp(options, name) { configs.push({ options, name }); calls.push("initializeApp"); appRef.options = options; return appRef; },
+				deleteApp() { calls.push("deleteApp"); return Promise.resolve(); },
+			},
+			auth,
+			database,
+		},
+	};
+}
+
+async function publicLiveConfig(overrides = {}) {
+	const { resolveLiveMode } = await loadConfig();
+	return resolveLiveMode({
+		mode: "disabled",
+		hostname: "d-yanez.github.io",
+		origin: PAGES_ORIGIN,
+		basePath: PAGES_BASE_PATH,
+		publicEnabled: true,
+		...overrides,
+	});
+}
+
+test("el interruptor público queda apagado y el sitio publicado falla cerrado", async () => {
+	const { LIVE_PUBLIC_ENABLED, LIVE_PAGES_BASE_PATH, LIVE_PAGES_ORIGIN, resolveLiveMode } = await loadConfig();
+	assert.equal(typeof resolveLiveMode, "function", "falta resolveLiveMode en config.js");
+	assert.equal(LIVE_PUBLIC_ENABLED, false, "el interruptor público debe quedar apagado en el repositorio");
+	assert.equal(LIVE_PAGES_ORIGIN, PAGES_ORIGIN);
+	assert.equal(LIVE_PAGES_BASE_PATH, PAGES_BASE_PATH);
+	const error = thrown(() => resolveLiveMode({ mode: "disabled", hostname: "d-yanez.github.io", origin: PAGES_ORIGIN, basePath: PAGES_BASE_PATH }));
+	assert.equal(error?.code, LIVE_ERROR.productionDisabled);
+	assert.equal(error?.message, "El modo en vivo todavía no está habilitado");
+});
+
+test("el modo público sólo se resuelve con el interruptor encendido y el origen publicado exacto", async () => {
+	const { LIVE_PUBLIC_CONFIG, LIVE_PUBLIC_PROJECT_ID } = await loadConfig();
+	const config = await publicLiveConfig();
+	assert.equal(config, LIVE_PUBLIC_CONFIG, "el modo público usa la configuración pública congelada");
+	assert.equal(config.mode, "publico");
+	assert.equal(config.projectId, LIVE_PUBLIC_PROJECT_ID);
+	assert.equal(config.projectId, "jla-dinamicas-biblicas");
+	assert.equal(config.databaseURL, "https://jla-dinamicas-biblicas-default-rtdb.firebaseio.com");
+	assert.equal(config.appId, "1:782246546380:web:f3ea59bb8563683f63ab69");
+	assert.match(config.apiKey, /^AIza/u, "la clave pública viene de la configuración real del SDK");
+	assert.equal("authEmulatorUrl" in config, false, "el modo público nunca lleva emulador de Auth");
+	assert.equal("databaseEmulator" in config, false, "el modo público nunca lleva emulador de base");
+});
+
+test("cualquier otro origen, ruta o proyecto falla cerrado aunque el interruptor esté encendido", async () => {
+	const { resolveLiveMode } = await loadConfig();
+	for (const [label, override, code] of [
+		["otro origen", { origin: "https://sitio.ejemplo.test", hostname: "sitio.ejemplo.test" }, LIVE_ERROR.productionDisabled],
+		["http en vez de https", { origin: "http://d-yanez.github.io" }, LIVE_ERROR.productionDisabled],
+		["raíz del dominio", { basePath: "/" }, LIVE_ERROR.productionDisabled],
+		["ruta sin barra final", { basePath: "/jla-dinamicas-biblicas" }, LIVE_ERROR.productionDisabled],
+		["otra subruta", { basePath: "/otro-repositorio/" }, LIVE_ERROR.productionDisabled],
+		["loopback con configuración pública", { hostname: "127.0.0.1" }, LIVE_ERROR.emulatorOnly],
+		["localhost con configuración pública", { hostname: "localhost" }, LIVE_ERROR.emulatorOnly],
+		["proyecto demo en el sitio publicado", { projectId: "demo-jla-live-lobby" }, LIVE_ERROR.emulatorOnly],
+		["proyecto ajeno en el sitio publicado", { projectId: "otro-proyecto" }, LIVE_ERROR.emulatorOnly],
+	]) {
+		const error = thrown(() => resolveLiveMode({
+			mode: "disabled",
+			hostname: "d-yanez.github.io",
+			origin: PAGES_ORIGIN,
+			basePath: PAGES_BASE_PATH,
+			publicEnabled: true,
+			...override,
+		}));
+		assert.ok(error instanceof LiveError, `${label}: debió fallar cerrado`);
+		assert.equal(error.code, code, `${label}: código estable`);
+		assert.match(error.message, /\S/u, `${label}: mensaje en castellano`);
+	}
+});
+
+test("ningún enlace puede forzar el modo público", async () => {
+	const { resolveLiveMode } = await loadConfig();
+	for (const mode of ["publico", "production", "auto", "public", true, false]) {
+		const error = thrown(() => resolveLiveMode({
+			mode,
+			hostname: "d-yanez.github.io",
+			origin: PAGES_ORIGIN,
+			basePath: PAGES_BASE_PATH,
+			publicEnabled: true,
+		}));
+		assert.equal(error?.code, LIVE_ERROR.productionDisabled, `el modo ${JSON.stringify(mode)} no habilita el sitio`);
+	}
+	// Tampoco sirve pedir el emulador desde el sitio publicado: el host no es loopback.
+	const emulatorOnPages = thrown(() => resolveLiveMode({
+		mode: "emulator",
+		hostname: "d-yanez.github.io",
+		origin: PAGES_ORIGIN,
+		basePath: PAGES_BASE_PATH,
+		publicEnabled: true,
+	}));
+	assert.equal(emulatorOnPages?.code, LIVE_ERROR.emulatorOnly);
+});
+
+test("el modo emulador del lobby sigue igual: host local y proyecto demo", async () => {
+	const { resolveLiveMode } = await loadConfig();
+	assert.equal(resolveLiveMode({ mode: "emulator", hostname: "127.0.0.1", projectId: "demo-jla-live-lobby" }), LIVE_EMULATOR_CONFIG);
+	assert.equal(resolveLiveMode({ mode: "emulator", hostname: "localhost" }), LIVE_EMULATOR_CONFIG);
+	assert.equal(resolveLiveMode({ mode: "emulator", hostname: "::1" }), LIVE_EMULATOR_CONFIG);
+	assert.equal(thrown(() => resolveLiveMode({ mode: "emulator", hostname: "127.0.0.1", projectId: "jla-dinamicas-biblicas" }))?.code, LIVE_ERROR.emulatorOnly);
+});
+
+test("una configuración pública con proyecto demo o namespace del emulador no se acepta", async () => {
+	const { LIVE_PUBLIC_CONFIG, assertLiveConfig } = await loadConfig();
+	assert.equal(assertLiveConfig(LIVE_PUBLIC_CONFIG), LIVE_PUBLIC_CONFIG);
+	assert.equal(assertLiveConfig(LIVE_EMULATOR_CONFIG), LIVE_EMULATOR_CONFIG, "el emulador sigue aceptándose igual que antes");
+	assert.equal(thrown(() => assertLiveConfig({ ...LIVE_PUBLIC_CONFIG, projectId: "demo-jla-live-lobby" }))?.code, LIVE_ERROR.emulatorOnly);
+	assert.equal(thrown(() => assertLiveConfig({ ...LIVE_PUBLIC_CONFIG, databaseURL: "https://demo-jla-live-lobby-default-rtdb.firebaseio.com" }))?.code, LIVE_ERROR.emulatorOnly);
+	assert.equal(thrown(() => assertLiveConfig({ ...LIVE_PUBLIC_CONFIG, apiKey: "" }))?.code, LIVE_ERROR.emulatorOnly);
+	assert.equal(thrown(() => assertLiveConfig({ ...LIVE_PUBLIC_CONFIG, mode: "otro" }))?.code, LIVE_ERROR.productionDisabled);
+	assert.equal(thrown(() => assertLiveConfig(null))?.code, LIVE_ERROR.productionDisabled);
+});
+
+test("en modo público el anfitrión entra con Google real y no se conecta ningún emulador", async () => {
+	const { createLiveClient } = await loadClient();
+	const config = await publicLiveConfig();
+	const fake = recordingSdk({ uid: "host-real-uid" });
+	const client = await createLiveClient({ config, role: "admin", instanceKey: "public-host", firebase: fake.sdk });
+	try {
+		const result = await client.signInHost();
+		assert.equal(result.uid, "host-real-uid");
+		assert.equal(result.provider, "google.com");
+		assert.equal(fake.state.currentUser.uid, "host-real-uid");
+		assert.deepEqual(fake.configs.at(-1).options, {
+			apiKey: config.apiKey,
+			authDomain: config.authDomain,
+			projectId: config.projectId,
+			databaseURL: config.databaseURL,
+			appId: config.appId,
+		});
+		assert.equal(fake.calls.filter((call) => call.startsWith("connectAuthEmulator")).length, 0, "modo público: sin emulador de Auth");
+		assert.equal(fake.calls.filter((call) => call.startsWith("connectDatabaseEmulator")).length, 0, "modo público: sin emulador de base");
+		assert.ok(fake.calls.includes("signInWithPopup"), "el anfitrión usa el popup de Google");
+		assert.ok(fake.calls.includes("newGoogleAuthProvider"));
+		assert.equal(fake.calls.includes("googleCredential"), false, "la credencial demo es sólo del emulador");
+		assert.equal(fake.calls.includes("signInWithCredential"), false, "el modo público no usa credenciales fabricadas");
+		assert.equal(client.config.mode, "publico");
+	} finally {
+		await client.dispose();
+	}
+});
+
+test("si el navegador bloquea el popup, el anfitrión cae al redireccionamiento de Google", async () => {
+	const { createLiveClient } = await loadClient();
+	const config = await publicLiveConfig();
+	const blocked = recordingSdk({ popupError: Object.assign(new Error("popup bloqueado"), { code: "auth/popup-blocked" }) });
+	const client = await createLiveClient({ config, role: "admin", instanceKey: "public-popup-blocked", firebase: blocked.sdk });
+	try {
+		const result = await client.signInHost();
+		assert.equal(result.redirected, true);
+		assert.ok(blocked.calls.includes("signInWithRedirect"));
+		assert.equal(blocked.calls.includes("signInWithCredential"), false);
+		assert.equal(blocked.calls.includes("googleCredential"), false);
+	} finally {
+		await client.dispose();
+	}
+	// Un error distinto del popup bloqueado no se convierte en un ingreso silencioso.
+	const failed = recordingSdk({ popupError: Object.assign(new Error("sin red"), { code: "auth/network-request-failed" }) });
+	const failing = await createLiveClient({ config, role: "admin", instanceKey: "public-popup-failed", firebase: failed.sdk });
+	try {
+		const error = await failing.signInHost().then(() => null, (caught) => caught);
+		assert.equal(error?.code, LIVE_ERROR.unavailable);
+		assert.equal(failed.calls.includes("signInWithRedirect"), false, "no se redirige ante un error que no es de popup");
+	} finally {
+		await failing.dispose();
+	}
+});
+
+test("en modo emulador el anfitrión conserva la credencial demo y los emuladores locales", async () => {
+	const { createLiveClient } = await loadClient();
+	const fake = recordingSdk({ uid: "demo-host-uid" });
+	const client = await createLiveClient({ config: LIVE_EMULATOR_CONFIG, role: "admin", instanceKey: "emulator-preserve", firebase: fake.sdk });
+	try {
+		const result = await client.signInHost({ subject: "jla-demo-host" });
+		assert.equal(result.uid, "demo-host-uid");
+		assert.ok(fake.calls.includes("googleCredential"), "el emulador sigue firmando con la credencial demo");
+		assert.ok(fake.calls.includes("signInWithCredential"));
+		assert.equal(fake.calls.includes("signInWithPopup"), false);
+		assert.ok(fake.calls.includes("connectAuthEmulator:http://127.0.0.1:9299"), "el emulador de Auth se sigue conectando");
+		assert.ok(fake.calls.includes("connectDatabaseEmulator:127.0.0.1:9200"), "el emulador de base se sigue conectando");
+		assert.deepEqual(fake.configs.at(-1).options, {
+			apiKey: LIVE_EMULATOR_CONFIG.apiKey,
+			authDomain: LIVE_EMULATOR_CONFIG.authDomain,
+			projectId: LIVE_EMULATOR_CONFIG.projectId,
+			databaseURL: LIVE_EMULATOR_CONFIG.databaseURL,
+		});
+	} finally {
+		await client.dispose();
+	}
+});
+
+test("jugadores y pantallas públicas siguen siendo anónimos también en modo público", async () => {
+	const { createLiveClient } = await loadClient();
+	const config = await publicLiveConfig();
+	const fake = recordingSdk();
+	const player = await createLiveClient({ config, role: "player", instanceKey: "public-player", firebase: fake.sdk });
+	const viewer = await createLiveClient({ config, role: "viewer", instanceKey: "public-viewer", firebase: fake.sdk });
+	try {
+		assert.equal((await player.signInPlayer()).provider, "anonymous");
+		assert.equal((await viewer.signInViewer()).provider, "anonymous");
+		assert.equal(fake.calls.includes("signInWithPopup"), false, "un jugador nunca abre el popup de Google");
+		assert.equal(fake.calls.includes("googleCredential"), false);
+		assert.equal(fake.calls.filter((call) => call === "signInAnonymously").length, 2);
+	} finally {
+		await player.dispose();
+		await viewer.dispose();
+	}
+});
+
+test("sin allowlist el anfitrión recibe su UID y las instrucciones, y el cliente no escribe la lista", async () => {
+	const { createLiveClient, hostAllowlistMessage } = await loadClient();
+	assert.equal(typeof hostAllowlistMessage, "function", "falta hostAllowlistMessage en client.js");
+	const message = hostAllowlistMessage({ mode: "publico", uid: "uid-host-123" });
+	assert.match(message, /uid-host-123/u, "el mensaje muestra el UID del anfitrión");
+	assert.match(message, /allowlist\/uid-host-123/u, "el mensaje indica la ruta exacta a habilitar");
+	assert.match(message, /true/u);
+	assert.match(message, /consola de Firebase/u);
+	assert.match(message, /no (la )?escribe/u, "el mensaje aclara que la app no se auto-habilita");
+	assert.match(hostAllowlistMessage({ mode: "emulator", uid: "uid-demo" }), /seed-live-lobby-emulators\.mjs/u);
+
+	// Lectura de `allowlist/<uid>` falsa: el cliente informa y no escribe nada.
+	const fake = recordingSdk({ uid: "host-sin-permiso" });
+	const client = await createLiveClient({ config: await publicLiveConfig(), role: "admin", instanceKey: "public-allowlist", firebase: fake.sdk });
+	try {
+		await client.signInHost();
+		assert.equal(await client.isAllowlisted(), false);
+		const error = await client.createRoom({ title: "Sala", setup: approvedSetup() }).then(() => null, (caught) => caught);
+		assert.equal(error?.code, LIVE_ERROR.notHost);
+		assert.match(error.message, /host-sin-permiso/u, "el error incluye el UID del anfitrión");
+		assert.match(error.message, /allowlist\/host-sin-permiso/u);
+		assert.deepEqual(fake.writes, [], "el cliente nunca escribe allowlist/<uid>");
+	} finally {
+		await client.dispose();
+	}
+
+	// Con `true` en la lista, el anfitrión sí puede crear la sala (misma lectura).
+	const allowed = recordingSdk({ uid: "host-autorizado", values: { "allowlist/host-autorizado": true } });
+	const enabled = await createLiveClient({ config: await publicLiveConfig(), role: "admin", instanceKey: "public-allowed", firebase: allowed.sdk });
+	try {
+		await enabled.signInHost();
+		assert.equal(await enabled.isAllowlisted(), true);
+	} finally {
+		await enabled.dispose();
+	}
+});
+
+test("el cliente falla cerrado antes de tocar el SDK cuando el modo público está apagado", async () => {
+	const { createLiveClient } = await loadClient();
+	const fake = recordingSdk();
+	const error = await createLiveClient({
+		mode: "disabled",
+		hostname: "d-yanez.github.io",
+		origin: PAGES_ORIGIN,
+		basePath: PAGES_BASE_PATH,
+		role: "admin",
+		firebase: fake.sdk,
+	}).then(() => null, (caught) => caught);
+	assert.equal(error?.code, LIVE_ERROR.productionDisabled);
+	assert.equal(error?.message, "El modo en vivo todavía no está habilitado");
+	assert.deepEqual(fake.calls, [], "la resolución falla cerrada antes de inicializar el SDK");
+});
+
 // --- payloads: hojas exactas y reciprocidad --------------------------------
 
 test("crear sala escribe sala, tablero y código con hojas exactas y reciprocidad", () => {

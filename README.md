@@ -299,7 +299,8 @@ que una pantalla recargada —con un UID anónimo nuevo— no quede sin cupo.
    un navegador con viewport móvil en este equipo. No uses estas rutas como evento real.
 
 Las rutas requieren `?modo=emulador` y loopback; sin ese modo o en un host público fallan
-cerradas. La pantalla clásica y el configurador no cargan el SDK hasta iniciar una acción Live.
+cerradas. El modo público está preparado pero **apagado** (ver «Modo público», más abajo).
+La pantalla clásica y el configurador no cargan el SDK hasta iniciar una acción Live.
 Las reglas reales siguen deny-all. El test integral reproducible (emuladores exclusivos,
 Playwright y Chrome instalados) es `node tests/live-lobby-ui-browser.mjs` dentro de
 `firebase emulators:exec --only auth,database --project demo-jla-live-lobby` desde
@@ -387,8 +388,8 @@ se carga con `import()` dinámico sólo al crear el cliente.
 
 | Operación | Uso |
 |---|---|
-| `createLiveClient({ mode:'emulator', hostname, projectId, role })` | crea el cliente. Roles: `admin` (persistencia de sesión), `player` (persistencia local), `viewer` (sólo memoria) |
-| `signInHost()` / `signInPlayer()` / `signInViewer()` | sesión del emulador: Google demo, anónimo, anónimo en memoria |
+| `createLiveClient({ mode, hostname, origin, basePath, role })` | resuelve el modo (`emulator` o `publico`) y crea el cliente. Roles: `admin` (persistencia de sesión), `player` (persistencia local) o `viewer` (sólo memoria) |
+| `signInHost()` / `signInPlayer()` / `signInViewer()` | sesión del anfitrión (credencial demo en el emulador, Google real en modo público) y sesiones anónimas de jugador y pantalla |
 | `createRoom({ setup, title })` | publica la variante **aprobada** (20×20, diez palabras) y devuelve `{ roomId, code, meta }` |
 | `recordCodeAttempt()` / `lookupCode(code)` | intento aceptado con reloj del servidor y búsqueda del código exacto |
 | `joinRoom({ code, alias, avatar })` | butaca + membresía atómicas, con reintento acotado de butaca |
@@ -420,6 +421,41 @@ de escritura en un padre concede también las escrituras hijas, el borrado de la
 `!newData.exists()`: el anfitrión sólo puede borrar hojas de **su propia** sala, nunca escribir
 datos nuevos en ella.
 
+### Modo público: preparado y apagado hoy (T3)
+
+El lobby tiene **exactamente dos modos**, decididos en un solo lugar (`src/live/lobby/config.js`).
+
+- **`emulator` (emulador)** es el de siempre, sin cambios: `?modo=emulador`, host loopback
+  (`localhost`, `127.0.0.1`, `::1`), proyecto `demo-jla-live-lobby` y emuladores locales en
+  `127.0.0.1:9299` y `127.0.0.1:9200`.
+- **`publico`** sólo existe cuando la página está en el origen y la ruta publicados exactos
+  (`https://d-yanez.github.io/jla-dinamicas-biblicas/`) **y** el interruptor de compilación
+  `LIVE_PUBLIC_ENABLED = true`. En ese modo el cliente usa la base real **sin ninguna llamada a
+  los emuladores**, y el anfitrión entra con Google real: `signInWithPopup` y, si el navegador
+  lo bloquea (móvil), `signInWithRedirect`. Jugadores y pantallas públicas siguen siendo
+  anónimos en los dos modos.
+- **Hoy está apagado**: el interruptor vale `false` en el repositorio, así que el sitio
+  publicado falla cerrado con «El modo en vivo todavía no está habilitado». Ningún enlace
+  habilita el modo público: no hay parámetro que lo fuerce, y otro origen, otra ruta, el
+  proyecto demo o un host local fallan cerrados con su propio mensaje.
+
+Antes de encenderlo, la persona dueña del proyecto completa estos pasos **manuales** (el código
+no los hace y nunca escribe una lista de permisos):
+
+1. **Proveedor Google**: consola de Firebase → Authentication → *Sign-in method* → Google →
+   habilitar. No se toca facturación.
+2. **Dominio autorizado**: Authentication → *Settings* → *Authorized domains* → agregar
+   `d-yanez.github.io`.
+3. **Lista de anfitriones**: Realtime Database → *Datos* → crear `allowlist/<UID>` con el valor
+   `true` por cada cuenta que pueda crear salas. El UID lo muestra la propia pantalla cuando la
+   cuenta no está autorizada; la aplicación no se auto-habilita.
+4. **Interruptor**: recién entonces poner `LIVE_PUBLIC_ENABLED = true` en
+   `src/live/lobby/config.js`.
+
+Las reglas del servidor no cambian: siguen exigiendo `allowlist/<uid> === true` y el proveedor
+`google.com` para crear salas, y siguen negando todo a participantes y pantallas. Encender el
+interruptor **no** publica reglas ni despliega nada.
+
 ### Límites de esta fase (declarados, no resueltos)
 
 - **Cupos fijos, no cuotas por persona**: tres pantallas públicas y cuatro conexiones por
@@ -438,10 +474,11 @@ datos nuevos en ella.
   lee ni escribe otra), no una regla de "una sola sala activa por persona".
 - No hay rondas, puntajes, temporizador ni respuestas: el estado de la sala sólo distingue `LOBBY`
   y `GAME_CANCELLED`.
-- El proveedor Google real y el bootstrap del UID real son un paso humano posterior: acá se prueba
-  con la credencial falsa del emulador. No se probó OAuth real ni Safari/hardware.
-- Sin despliegue: producción falla cerrada; no se leen credenciales, configuración real ni logs de
-  autenticación.
+- El proveedor Google real y el bootstrap del UID real son un paso humano posterior (ver
+  «Modo público»): en el emulador se sigue probando con la credencial falsa. No se probó OAuth
+  real ni Safari/hardware.
+- Sin despliegue: el modo público está preparado pero falla cerrado; no se leen credenciales,
+  configuración privada ni logs de autenticación.
 
 ### Diagnóstico del ciclo de vida (sólo emulador)
 
