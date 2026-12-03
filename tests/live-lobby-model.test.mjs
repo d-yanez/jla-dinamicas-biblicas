@@ -379,6 +379,8 @@ test("presencia, espectador e intento usan el reloj del servidor", () => {
 	assert.equal(viewer["rooms/room-0001/viewers/uid-viewer/role"], "viewer");
 	assert.equal(viewer["rooms/room-0001/viewers/uid-viewer/since"], SERVER_TIMESTAMP);
 	assert.deepEqual(buildCodeAttemptUpdate({ uid: "u1" }), { [codeAttemptPath("u1")]: SERVER_TIMESTAMP });
+	assert.deepEqual(buildCodeAttemptUpdate({ uid: "u1", code: "042731" }), { [codeAttemptPath("u1")]: SERVER_TIMESTAMP, "codeClaims/u1": "042731" });
+	assert.throws(() => buildCodeAttemptUpdate({ uid: "u1", code: "42731" }), TypeError);
 	assert.equal(CODE_ATTEMPT_COOLDOWN_MS, 2_000);
 	assert.equal(CODE_ATTEMPT_VALID_MS, 20_000);
 });
@@ -543,6 +545,7 @@ test("las reglas siguen siendo de hoja exacta y el código exige sala viva", asy
 
 	const codeRead = rules.roomCodes["$code"][".read"];
 	assert.match(codeRead, /codeAttempts/u, "la lectura del código exige el intento aceptado");
+	assert.match(codeRead, /codeClaims'\)\.child\(auth\.uid\)\.val\(\) === \$code/u, "la lectura exige el código reclamado exacto");
 	assert.match(codeRead, /root\.child\('rooms'\)/u, "la lectura del código exige la sala");
 	assert.match(codeRead, /ttlMs/u, "la lectura del código vence con el TTL del servidor");
 

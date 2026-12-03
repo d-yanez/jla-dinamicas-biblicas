@@ -11,6 +11,7 @@ import {
 	approvedSetup,
 	closeAllSessions,
 	closeSessions,
+	joinAs,
 	joinPayload,
 	liveOptions,
 	loadFirebase,
@@ -146,7 +147,7 @@ test("expulsar libera la butaca y una identidad nueva entra; el expulsado no vue
 	// única butaca libre después de la expulsión es la de la víctima, sin depender de azar.
 	const players = await openPlayers(SEAT_CAPACITY);
 	t.after(() => closeSessions(players));
-	await Promise.all(players.map((player, index) => player.update(joinPayload({ roomId, uid: player.uid, seat: index }))));
+	await Promise.all(players.map((player, index) => joinAs(player, { roomId, uid: player.uid, seat: index })));
 
 	// `ownerGet` devuelve el JSON crudo del emulador: un mapa de butacas denso 0..29 llega
 	// como arreglo, así que `Object.keys`/`length` siguen contando 30 e incluyen el hueco
@@ -192,7 +193,7 @@ test("expulsar libera la butaca y una identidad nueva entra; el expulsado no vue
 	// expulsión (ni butaca ocupada ni sala llena). La sala no cambia con su intento.
 	const before = snapshotHash(await ownerGet(`rooms/${roomId}`));
 	await assert.rejects(
-		() => victim.update(joinPayload({ roomId, uid: victim.uid, seat: victimSeat })),
+		() => joinAs(victim, { roomId, uid: victim.uid, seat: victimSeat }),
 		(error) => error.code === "PERMISSION_DENIED",
 		"el UID expulsado no vuelve a entrar",
 	);

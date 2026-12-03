@@ -9,7 +9,7 @@ import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 
 import { createDefaultSetup, generateLivePreviews, approveLivePreview, changeLiveDifficulty } from "../../src/core/sopa-live-setup.js";
-import { buildJoinUpdate, buildRoomCreateUpdate } from "../../src/live/lobby/updates.js";
+import { buildCodeAttemptUpdate, buildJoinUpdate, buildRoomCreateUpdate } from "../../src/live/lobby/updates.js";
 import { ROOM_TTL_MS, SERVER_TIMESTAMP } from "../../src/live/lobby/paths.js";
 
 const require = createRequire(new URL("../../package.json", import.meta.url));
@@ -20,7 +20,7 @@ export const AUTH_PORT = 9299;
 export const DATABASE_PORT = 9200;
 export const RULES_PATH = fileURLToPath(new URL("../../firebase/live/database.rules.json", import.meta.url));
 
-const ROOTS = ["rooms", "roomCodes", "codeAttempts", "allowlist"];
+const ROOTS = ["rooms", "roomCodes", "codeAttempts", "codeClaims", "allowlist"];
 
 function fail(message) {
 	throw new Error(`${message} Corré la suite con \`npm run test:live-lobby\`, que levanta los emuladores aislados.`);
@@ -388,6 +388,29 @@ export async function createRoomFor(host, { title = "Sala de prueba", setup = ap
 	const code = String(Math.floor(Math.random() * 1e6)).padStart(6, "0");
 	await host.update(buildRoomCreateUpdate({ roomId, code, title, hostUid: host.uid, board: prepared.board }));
 	return { roomId, code, board: prepared.board };
+}
+
+/** Intento aceptado real del jugador para un código exacto (sujeto al enfriamiento). */
+export function attemptCode(session, code) {
+	return session.update(buildCodeAttemptUpdate({ uid: session.uid, code }));
+}
+
+/**
+ * Intento fresco ligado a la sala, sembrado por el dueño del emulador: evita el
+ * enfriamiento de 2 s en fixtures que no prueban la puerta del código.
+ */
+export async function claimRoom(uid, roomId) {
+	const code = await ownerGet(`rooms/${roomId}/meta/code`);
+	if (typeof code !== "string") throw new Error(`La sala ${roomId} no tiene código.`);
+	await ownerSet(`codeAttempts/${uid}`, Date.now() - 100);
+	await ownerSet(`codeClaims/${uid}`, code);
+	return code;
+}
+
+/** Ingreso con el intento ligado a la sala ya concedido a la sesión que escribe. */
+export async function joinAs(session, payload) {
+	await claimRoom(session.uid, payload.roomId);
+	return session.update(joinPayload(payload));
 }
 
 /** Payload de ingreso tal cual lo arma el cliente (para variantes adversariales). */

@@ -24,6 +24,7 @@ import {
 	banPath,
 	boardPath,
 	codeAttemptPath,
+	codeClaimPath,
 	connectionPath,
 	memberPath,
 	roomCodePath,
@@ -183,9 +184,17 @@ export function buildLockUpdate({ roomId, locked }) {
 
 /**
  * Intento de código aceptado. El valor es el timestamp del servidor: la regla exige que
- * sea exactamente `now` y aplica el enfriamiento contra el valor anterior.
+ * sea exactamente `now` y aplica el enfriamiento contra el valor anterior. Con `code`, el
+ * mismo update fija el código probado: el servidor sólo deja leer ese código, los
+ * metadatos de su sala y registrar un ingreso nuevo en ella.
  */
-export function buildCodeAttemptUpdate({ uid }) {
+export function buildCodeAttemptUpdate({ uid, code }) {
 	requireUid(uid);
-	return { [codeAttemptPath(uid)]: SERVER_TIMESTAMP };
+	const update = { [codeAttemptPath(uid)]: SERVER_TIMESTAMP };
+	if (code !== undefined) {
+		const valid = validateCode(code);
+		if (!valid.ok) throw new TypeError(valid.error);
+		update[codeClaimPath(uid)] = valid.code;
+	}
+	return update;
 }

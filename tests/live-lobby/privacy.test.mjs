@@ -20,6 +20,8 @@ import {
 	seedAllowlist,
 	snapshotHash,
 	waitFor,
+	claimRoom,
+	joinAs,
 } from "./helpers.mjs";
 
 // Cierre garantizado: aunque una prueba falle, no quedan apps del SDK ni listeners
@@ -38,13 +40,14 @@ async function roomWithPlayer(t) {
 	const { roomId, code } = await createRoomFor(host);
 	const [player] = await openPlayers(1);
 	t.after(() => player.close());
-	await player.update(joinPayload({ roomId, uid: player.uid, seat: 0, alias: "Ana" }));
+	await joinAs(player, { roomId, uid: player.uid, seat: 0, alias: "Ana" });
 	return { host, player, roomId, code };
 }
 
 async function openViewer(t, roomId) {
 	const viewer = await openSession();
 	t.after(() => viewer.close());
+	await claimRoom(viewer.uid, roomId);
 	await viewer.update(buildViewerUpdate({ roomId, uid: viewer.uid }));
 	return viewer;
 }
@@ -80,7 +83,7 @@ test("el espectador lee lo público y no escribe nada de la sala", async (t) => 
 	}
 
 	for (const [label, action] of [
-		["butaca propia", () => viewer.update(joinPayload({ roomId, uid: viewer.uid, seat: 2 }))],
+		["butaca propia", () => joinAs(viewer, { roomId, uid: viewer.uid, seat: 2 })],
 		["estado", () => viewer.update({ [`rooms/${roomId}/meta/status`]: "GAME_CANCELLED" })],
 		["candado", () => viewer.update({ [`rooms/${roomId}/meta/locked`]: true })],
 		["expulsión", () => viewer.update({ [`rooms/${roomId}/bans/otro/uid`]: "otro" })],
@@ -93,6 +96,7 @@ test("el espectador lee lo público y no escribe nada de la sala", async (t) => 
 
 test("un jugador que se registra como espectador no gana ningún privilegio", async (t) => {
 	const { player, roomId } = await roomWithPlayer(t);
+	await claimRoom(player.uid, roomId);
 	await player.update(buildViewerUpdate({ roomId, uid: player.uid }));
 
 	await assert.rejects(() => player.get(`rooms/${roomId}/board`), (error) => error.code === "PERMISSION_DENIED");
@@ -106,7 +110,7 @@ test("un espectador registrado no reserva butaca y la sala queda intacta", async
 	const before = snapshotHash(await ownerGet(`rooms/${roomId}`));
 
 	await assert.rejects(
-		() => viewer.update(joinPayload({ roomId, uid: viewer.uid, seat: 4 })),
+		() => joinAs(viewer, { roomId, uid: viewer.uid, seat: 4 }),
 		(error) => error.code === "PERMISSION_DENIED",
 		"un espectador no reserva butaca",
 	);
@@ -138,6 +142,7 @@ test("registrar el espectador y la butaca en la misma escritura tampoco habilita
 	t.after(() => closeSessions([intruder]));
 	const before = snapshotHash(await ownerGet(`rooms/${roomId}`));
 
+	await claimRoom(intruder.uid, roomId);
 	// Una sola actualización atómica: registro de espectador + butaca + membresía. La
 	// regla mira la vista fusionada de la escritura, no sólo el estado anterior.
 	await assert.rejects(
@@ -168,7 +173,7 @@ test("cada uno lee su propia expulsión y el anfitrión lee todas", async (t) =>
 		expelled.close();
 		other.close();
 	});
-	await expelled.update(joinPayload({ roomId, uid: expelled.uid, seat: 1, alias: "Beto" }));
+	await joinAs(expelled, { roomId, uid: expelled.uid, seat: 1, alias: "Beto" });
 	await host.update({
 		[`rooms/${roomId}/bans/${expelled.uid}/uid`]: expelled.uid,
 		[`rooms/${roomId}/bans/${expelled.uid}/at`]: SERVER_TIMESTAMP,

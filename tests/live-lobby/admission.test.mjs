@@ -10,7 +10,9 @@ import {
 	closeAllSessions,
 	closeSessions,
 	createRoomFor,
+	joinAs,
 	joinPayload,
+	claimRoom,
 	liveOptions,
 	loadFirebase,
 	openHost,
@@ -46,7 +48,7 @@ test("treinta jugadores distintos entran a la vez en treinta butacas distintas",
 	t.after(() => closeSessions(players));
 
 	const results = await Promise.all(
-		players.map((player, index) => player.update(joinPayload({ roomId, uid: player.uid, seat: index, alias: `Jugador ${index}` }))),
+		players.map((player, index) => joinAs(player, { roomId, uid: player.uid, seat: index, alias: `Jugador ${index}` })),
 	);
 	assert.equal(results.length, SEAT_CAPACITY);
 
@@ -62,7 +64,7 @@ test("el jugador 31 no entra: la sala está llena y no hay butaca 30", async (t)
 	const { host, roomId, code } = await freshRoom(t);
 	const players = await openPlayers(SEAT_CAPACITY);
 	t.after(() => closeSessions(players));
-	await Promise.all(players.map((player, index) => player.update(joinPayload({ roomId, uid: player.uid, seat: index }))));
+	await Promise.all(players.map((player, index) => joinAs(player, { roomId, uid: player.uid, seat: index })));
 
 	const extra = await openSession();
 	t.after(() => extra.close());
@@ -75,7 +77,7 @@ test("el jugador 31 no entra: la sala está llena y no hay butaca 30", async (t)
 	);
 	// Las 30 butacas están ocupadas: cualquier butaca válida también se rechaza.
 	for (const seat of [0, 17, 29]) {
-		await assert.rejects(() => extra.update(joinPayload({ roomId, uid: extra.uid, seat })), (error) => error.code === "PERMISSION_DENIED");
+		await assert.rejects(() => joinAs(extra, { roomId, uid: extra.uid, seat }), (error) => error.code === "PERMISSION_DENIED");
 	}
 	const fullSeats = await ownerGet(`rooms/${roomId}/seats`);
 	assert.equal(Object.keys(fullSeats).length, SEAT_CAPACITY);
@@ -101,6 +103,7 @@ test("butaca sola, membresía sola o escritura de contenedor: rechazadas sin dej
 	const { roomId } = await freshRoom(t);
 	const player = await openSession();
 	t.after(() => player.close());
+	await claimRoom(player.uid, roomId);
 	const full = joinPayload({ roomId, uid: player.uid, seat: 4 });
 
 	const seatOnly = Object.fromEntries(Object.entries(full).filter(([path]) => path.includes("/seats/")));
@@ -121,13 +124,13 @@ test("nadie puede ocupar una butaca a nombre de otro UID", async (t) => {
 	t.after(() => closeSessions([alice, bob]));
 
 	await assert.rejects(
-		() => alice.update(joinPayload({ roomId, uid: bob.uid, seat: 2, alias: "Soy Beto" })),
+		() => joinAs(alice, { roomId, uid: bob.uid, seat: 2, alias: "Soy Beto" }),
 		(error) => error.code === "PERMISSION_DENIED",
 	);
 	// La butaca a nombre propio sí funciona; el UID de la membresía sale de la sesión.
-	await alice.update(joinPayload({ roomId, uid: alice.uid, seat: 2, alias: "Ana" }));
+	await joinAs(alice, { roomId, uid: alice.uid, seat: 2, alias: "Ana" });
 	await assert.rejects(
-		() => bob.update(joinPayload({ roomId, uid: alice.uid, seat: 3, alias: "Otra" })),
+		() => joinAs(bob, { roomId, uid: alice.uid, seat: 3, alias: "Otra" }),
 		(error) => error.code === "PERMISSION_DENIED",
 	);
 	const members = await ownerGet(`rooms/${roomId}/members`);
@@ -139,9 +142,9 @@ test("un UID no puede ocupar dos butacas ni sobrescribir la butaca tomada", asyn
 	const [alice, bob] = await openPlayers(2);
 	t.after(() => closeSessions([alice, bob]));
 
-	await alice.update(joinPayload({ roomId, uid: alice.uid, seat: 3, alias: "Ana" }));
-	await assert.rejects(() => alice.update(joinPayload({ roomId, uid: alice.uid, seat: 4, alias: "Ana" })), (error) => error.code === "PERMISSION_DENIED");
-	await assert.rejects(() => bob.update(joinPayload({ roomId, uid: bob.uid, seat: 3, alias: "Beto" })), (error) => error.code === "PERMISSION_DENIED");
+	await joinAs(alice, { roomId, uid: alice.uid, seat: 3, alias: "Ana" });
+	await assert.rejects(() => joinAs(alice, { roomId, uid: alice.uid, seat: 4, alias: "Ana" }), (error) => error.code === "PERMISSION_DENIED");
+	await assert.rejects(() => joinAs(bob, { roomId, uid: bob.uid, seat: 3, alias: "Beto" }), (error) => error.code === "PERMISSION_DENIED");
 
 	const seats = await ownerGet(`rooms/${roomId}/seats`);
 	assert.deepEqual(Object.keys(seats), ["3"]);
@@ -153,7 +156,7 @@ test("la membresía y la butaca son inmutables para el jugador: no se editan ni 
 	const { roomId } = await freshRoom(t);
 	const [player] = await openPlayers(1);
 	t.after(() => closeSessions([player]));
-	await player.update(joinPayload({ roomId, uid: player.uid, seat: 5, alias: "Ana", avatar: "lion" }));
+	await joinAs(player, { roomId, uid: player.uid, seat: 5, alias: "Ana", avatar: "lion" });
 
 	for (const [label, action] of [
 		["cambiar alias", () => player.update({ [`rooms/${roomId}/members/${player.uid}/alias`]: "Otro" })],
@@ -176,10 +179,10 @@ test("sala bloqueada: jugador nuevo no entra, miembro existente sí reconecta", 
 	const { host, roomId, code } = await freshRoom(t);
 	const [member, newcomer] = await openPlayers(2);
 	t.after(() => closeSessions([member, newcomer]));
-	await member.update(joinPayload({ roomId, uid: member.uid, seat: 1, alias: "Dentro" }));
+	await joinAs(member, { roomId, uid: member.uid, seat: 1, alias: "Dentro" });
 
 	await host.update({ [`rooms/${roomId}/meta/locked`]: true });
-	await assert.rejects(() => newcomer.update(joinPayload({ roomId, uid: newcomer.uid, seat: 2 })), (error) => error.code === "PERMISSION_DENIED");
+	await assert.rejects(() => joinAs(newcomer, { roomId, uid: newcomer.uid, seat: 2 }), (error) => error.code === "PERMISSION_DENIED");
 
 	// Reconexión: la membresía se puede releer y la presencia propia se vuelve a marcar.
 	const own = await member.get(`rooms/${roomId}/members/${member.uid}`);
@@ -192,7 +195,7 @@ test("sala bloqueada: jugador nuevo no entra, miembro existente sí reconecta", 
 	assert.equal((await ownerGet(`rooms/${roomId}/presence/${member.uid}`)) !== null, true);
 
 	await host.update({ [`rooms/${roomId}/meta/locked`]: false });
-	await newcomer.update(joinPayload({ roomId, uid: newcomer.uid, seat: 2 }));
+	await joinAs(newcomer, { roomId, uid: newcomer.uid, seat: 2 });
 	assert.equal((await ownerGet(`rooms/${roomId}/members/${newcomer.uid}`)).alias, "Jugador");
 	assert.equal(typeof code, "string");
 });
@@ -201,16 +204,16 @@ test("sala cerrada o vencida: nadie nuevo entra", async (t) => {
 	const { host, roomId } = await freshRoom(t);
 	const [player, late] = await openPlayers(2);
 	t.after(() => closeSessions([player, late]));
-	await player.update(joinPayload({ roomId, uid: player.uid, seat: 0 }));
+	await joinAs(player, { roomId, uid: player.uid, seat: 0 });
 
 	await host.update({ [`rooms/${roomId}/meta/status`]: "GAME_CANCELLED", [`rooms/${roomId}/meta/locked`]: true });
-	await assert.rejects(() => late.update(joinPayload({ roomId, uid: late.uid, seat: 1 })), (error) => error.code === "PERMISSION_DENIED");
+	await assert.rejects(() => joinAs(late, { roomId, uid: late.uid, seat: 1 }), (error) => error.code === "PERMISSION_DENIED");
 	assert.equal((await ownerGet(`rooms/${roomId}/members/${late.uid}`)), null);
 
 	// Vencimiento lógico: createdAt viejo del servidor (sembrado por el dueño del emulador).
 	const { roomId: expiredRoom } = await createRoomFor(host);
 	await ownerSet(`rooms/${expiredRoom}/meta/createdAt`, Date.now() - ROOM_TTL_MS - 1_000);
-	await assert.rejects(() => late.update(joinPayload({ roomId: expiredRoom, uid: late.uid, seat: 2 })), (error) => error.code === "PERMISSION_DENIED");
+	await assert.rejects(() => joinAs(late, { roomId: expiredRoom, uid: late.uid, seat: 2 }), (error) => error.code === "PERMISSION_DENIED");
 	assert.equal((await ownerGet(`rooms/${expiredRoom}/members/${late.uid}`)), null);
 });
 
@@ -218,7 +221,7 @@ test("la expulsión banea, libera la butaca y borra la membresía de una sola ve
 	const { host, roomId } = await freshRoom(t);
 	const [kicked, replacement] = await openPlayers(2);
 	t.after(() => closeSessions([kicked, replacement]));
-	await kicked.update(joinPayload({ roomId, uid: kicked.uid, seat: 6, alias: "Ruidoso" }));
+	await joinAs(kicked, { roomId, uid: kicked.uid, seat: 6, alias: "Ruidoso" });
 
 	await host.update(buildKickUpdate({ roomId, uid: kicked.uid, seat: "6", hostUid: host.uid }));
 	const ban = await ownerGet(`rooms/${roomId}/bans/${kicked.uid}`);
@@ -228,8 +231,8 @@ test("la expulsión banea, libera la butaca y borra la membresía de una sola ve
 	assert.equal(await ownerGet(`rooms/${roomId}/members/${kicked.uid}`), null);
 
 	// El mismo UID no vuelve a entrar; una identidad nueva sí ocupa la butaca liberada.
-	await assert.rejects(() => kicked.update(joinPayload({ roomId, uid: kicked.uid, seat: 6 })), (error) => error.code === "PERMISSION_DENIED");
-	await replacement.update(joinPayload({ roomId, uid: replacement.uid, seat: 6, alias: "Nuevo" }));
+	await assert.rejects(() => joinAs(kicked, { roomId, uid: kicked.uid, seat: 6 }), (error) => error.code === "PERMISSION_DENIED");
+	await joinAs(replacement, { roomId, uid: replacement.uid, seat: 6, alias: "Nuevo" });
 	assert.equal((await ownerGet(`rooms/${roomId}/members/${replacement.uid}`)).seat, "6");
 });
 
@@ -237,7 +240,7 @@ test("no se puede liberar una butaca sin expulsar ni banear sin liberar la butac
 	const { host, roomId } = await freshRoom(t);
 	const [player] = await openPlayers(1);
 	t.after(() => closeSessions([player]));
-	await player.update(joinPayload({ roomId, uid: player.uid, seat: 9 }));
+	await joinAs(player, { roomId, uid: player.uid, seat: 9 });
 
 	await assert.rejects(() => host.update({ [`rooms/${roomId}/seats/9`]: null }), (error) => error.code === "PERMISSION_DENIED");
 	await assert.rejects(
@@ -265,7 +268,7 @@ test("aislamiento entre salas: la sala propia no da acceso a la otra", async (t)
 	const second = await freshRoom(t);
 	const [player] = await openPlayers(1);
 	t.after(() => closeSessions([player]));
-	await player.update(joinPayload({ roomId: first.roomId, uid: player.uid, seat: 0 }));
+	await joinAs(player, { roomId: first.roomId, uid: player.uid, seat: 0 });
 
 	// Ser miembro de una sala no otorga nada en la otra: ni lectura de sus contenedores
 	// públicos, ni el tablero privado, ni escrituras de estado o expulsiones.
@@ -284,7 +287,7 @@ test("aislamiento entre salas: la sala propia no da acceso a la otra", async (t)
 
 	// El aislamiento es por sala, no una prohibición global: con un código válido de la
 	// segunda sala la misma identidad puede entrar, y cada membresía vive en su sala.
-	await player.update(joinPayload({ roomId: second.roomId, uid: player.uid, seat: 1 }));
+	await joinAs(player, { roomId: second.roomId, uid: player.uid, seat: 1 });
 	assert.equal((await ownerGet(`rooms/${second.roomId}/members/${player.uid}`)).seat, "1");
 	assert.equal((await ownerGet(`rooms/${first.roomId}/members/${player.uid}`)).seat, "0");
 	assert.equal(first.roomId === second.roomId, false);
@@ -294,7 +297,7 @@ test("el jugador no puede cambiar estado, temporizador, roles ni el tablero", as
 	const { roomId } = await freshRoom(t);
 	const [player] = await openPlayers(1);
 	t.after(() => closeSessions([player]));
-	await player.update(joinPayload({ roomId, uid: player.uid, seat: 0 }));
+	await joinAs(player, { roomId, uid: player.uid, seat: 0 });
 
 	for (const [label, action] of [
 		["estado de la sala", () => player.update({ [`rooms/${roomId}/meta/status`]: "GAME_CANCELLED" })],
