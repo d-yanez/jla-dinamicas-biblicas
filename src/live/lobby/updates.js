@@ -1,0 +1,191 @@
+// Payloads de escritura: mapas de "ruta exacta → valor" para un único `update()`.
+//
+// Cada mapa es atómico (una sola escritura de Realtime Database) y toca únicamente hojas
+// exactas. Ningún payload escribe un nodo contenedor: el servidor no concede `.write` en
+// `rooms/<id>`, `seats` ni `members`, así que un campo inventado no tiene dónde entrar.
+
+import { validateAlias, validateAvatar, validateTitle } from "./alias.js";
+import { validateCode } from "./alias.js";
+import { isConnectionId, isRoomId, isSeat, isUid } from "./paths.js";
+import {
+	BAN_FIELDS,
+	BOARD_FIELDS,
+	CODE_FIELDS,
+	LIVE_SCHEMA,
+	MEMBER_FIELDS,
+	PRESENCE_FIELDS,
+	ROOM_FIELDS,
+	ROOM_STATUS,
+	ROOM_TTL_MS,
+	SEAT_CAPACITY,
+	SEAT_FIELDS,
+	SERVER_TIMESTAMP,
+	VIEWER_FIELDS,
+	banPath,
+	boardPath,
+	codeAttemptPath,
+	connectionPath,
+	memberPath,
+	roomCodePath,
+	roomMetaPath,
+	seatPath,
+	viewerPath,
+} from "./paths.js";
+
+function requireRoomId(roomId) {
+	if (!isRoomId(roomId)) throw new TypeError("El identificador de la sala no es válido.");
+	return roomId;
+}
+
+function requireUid(uid) {
+	if (!isUid(uid)) throw new TypeError("El identificador de la sesión no es válido.");
+	return uid;
+}
+
+function requireSeat(seat) {
+	if (!isSeat(seat)) throw new TypeError(`La butaca debe estar entre 0 y ${SEAT_CAPACITY - 1}.`);
+	return String(seat);
+}
+
+/**
+ * Crear sala: `rooms/<id>/meta/*` + `rooms/<id>/board/*` + `roomCodes/<code>/*` en una
+ * sola escritura. Si el código ya existe (o cualquier hoja falla), el servidor rechaza
+ * todo y no queda una sala a medio crear.
+ */
+export function buildRoomCreateUpdate({ roomId, code, title, hostUid, board }) {
+	requireRoomId(roomId);
+	requireUid(hostUid);
+	const validCode = validateCode(code);
+	if (!validCode.ok) throw new TypeError(validCode.error);
+	const validTitle = validateTitle(title);
+	if (!validTitle.ok) throw new TypeError(validTitle.error);
+	if (typeof board !== "object" || board === null) throw new TypeError("Falta el tablero aprobado.");
+
+	const update = {};
+	const meta = {
+		schema: LIVE_SCHEMA.room,
+		roomId,
+		code,
+		title: validTitle.title,
+		hostUid,
+		createdAt: SERVER_TIMESTAMP,
+		ttlMs: ROOM_TTL_MS,
+		status: ROOM_STATUS.lobby,
+		locked: false,
+		capacity: SEAT_CAPACITY,
+	};
+	for (const field of ROOM_FIELDS) update[roomMetaPath(roomId, field)] = meta[field];
+	for (const field of BOARD_FIELDS) {
+		if (board[field] === undefined) throw new TypeError(`El tablero no tiene el campo ${field}.`);
+		update[boardPath(roomId, field)] = board[field];
+	}
+	const codeRecord = {
+		schema: LIVE_SCHEMA.code,
+		code,
+		roomId,
+		hostUid,
+		createdAt: SERVER_TIMESTAMP,
+		ttlMs: ROOM_TTL_MS,
+	};
+	for (const field of CODE_FIELDS) update[`${roomCodePath(code)}/${field}`] = codeRecord[field];
+	return update;
+}
+
+/**
+ * Ingreso de un jugador: butaca y membresía en la misma escritura, con el UID real de la
+ * sesión. El alias y el avatar son exactamente los mismos en las dos hojas; la regla del
+ * servidor compara ambas direcciones.
+ */
+export function buildJoinUpdate({ roomId, uid, seat, alias, avatar }) {
+	requireRoomId(roomId);
+	requireUid(uid);
+	const seatId = requireSeat(seat);
+	const aliasResult = validateAlias(alias);
+	if (!aliasResult.ok) throw new TypeError(aliasResult.error);
+	const avatarResult = validateAvatar(avatar);
+	if (!avatarResult.ok) throw new TypeError(avatarResult.error);
+
+	const seatRecord = {
+		uid,
+		alias: aliasResult.alias,
+		avatar: avatarResult.avatar,
+		joinedAt: SERVER_TIMESTAMP,
+		schema: LIVE_SCHEMA.seat,
+	};
+	const memberRecord = {
+		uid,
+		alias: aliasResult.alias,
+		avatar: avatarResult.avatar,
+		seat: seatId,
+		joinedAt: SERVER_TIMESTAMP,
+		schema: LIVE_SCHEMA.member,
+		role: "player",
+	};
+	const update = {};
+	for (const field of SEAT_FIELDS) update[seatPath(roomId, seatId, field)] = seatRecord[field];
+	for (const field of MEMBER_FIELDS) update[memberPath(roomId, uid, field)] = memberRecord[field];
+	return update;
+}
+
+/** Espectador de sólo lectura: no ocupa butaca y no se mezcla con la membresía de juego. */
+export function buildViewerUpdate({ roomId, uid }) {
+	requireRoomId(roomId);
+	requireUid(uid);
+	const record = { uid, since: SERVER_TIMESTAMP, schema: LIVE_SCHEMA.viewer, role: "viewer" };
+	const update = {};
+	for (const field of VIEWER_FIELDS) update[viewerPath(roomId, uid, field)] = record[field];
+	return update;
+}
+
+/** Una conexión concreta del jugador; el `onDisconnect` se registra antes de estar online. */
+export function buildPresenceUpdate({ roomId, uid, connectionId }) {
+	requireRoomId(roomId);
+	requireUid(uid);
+	if (!isConnectionId(connectionId)) throw new TypeError("El identificador de conexión no es válido.");
+	const record = { id: connectionId, at: SERVER_TIMESTAMP, schema: LIVE_SCHEMA.presence };
+	const update = {};
+	for (const field of PRESENCE_FIELDS) update[`${connectionPath(roomId, uid, connectionId)}/${field}`] = record[field];
+	return update;
+}
+
+/**
+ * Expulsión: la expulsión, la butaca liberada y la membresía borrada van en la misma
+ * escritura. Las reglas exigen esa reciprocidad: sin la expulsión la butaca no se libera,
+ * y sin liberar la butaca la membresía no se borra.
+ */
+export function buildKickUpdate({ roomId, uid, seat, hostUid }) {
+	requireRoomId(roomId);
+	requireUid(uid);
+	requireUid(hostUid);
+	const seatId = requireSeat(seat);
+	const ban = { uid, at: SERVER_TIMESTAMP, by: hostUid, schema: LIVE_SCHEMA.ban };
+	const update = {};
+	for (const field of BAN_FIELDS) update[banPath(roomId, uid, field)] = ban[field];
+	update[seatPath(roomId, seatId)] = null;
+	update[memberPath(roomId, uid)] = null;
+	return update;
+}
+
+/** Cerrar la sala: cancelada y bloqueada, en una sola escritura. */
+export function buildCloseUpdate({ roomId }) {
+	requireRoomId(roomId);
+	return {
+		[roomMetaPath(roomId, "status")]: ROOM_STATUS.cancelled,
+		[roomMetaPath(roomId, "locked")]: true,
+	};
+}
+
+export function buildLockUpdate({ roomId, locked }) {
+	requireRoomId(roomId);
+	if (typeof locked !== "boolean") throw new TypeError("El bloqueo es verdadero o falso.");
+	return { [roomMetaPath(roomId, "locked")]: locked };
+}
+
+/**
+ * Intento de código aceptado. El valor es el timestamp del servidor: la regla exige que
+ * sea exactamente `now` y aplica el enfriamiento contra el valor anterior.
+ */
+export function buildCodeAttemptUpdate({ uid }) {
+	requireUid(uid);
+	return { [codeAttemptPath(uid)]: SERVER_TIMESTAMP };
+}
