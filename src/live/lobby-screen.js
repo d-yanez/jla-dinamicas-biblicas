@@ -2,7 +2,7 @@
 import { createLobbyView } from "../ui/live-lobby.js";
 import { toHash } from "../core/router.js";
 import {
-	createLiveClient, createJoinQrDataUrl, hostAllowlistMessage, joinUrlFor, projectorUrlFor,
+	createLiveClient, createJoinQrDataUrl, hostAllowlistMessage, liveRoomLinks,
 	prepareBoardArtifact, resolveLiveMode, isRoomId, buildRankingCsv, LIVE_ERROR,
 } from "./lobby/index.js";
 
@@ -34,7 +34,15 @@ export function renderLobbyScreen({ role, params, setup }) {
 	let serverOffset = 0;
 	let lastGuessAt = 0;
 	const stops = new Set();
-	const view = createLobbyView({ role, code: params.code, actions: {
+	// El modo se resuelve antes de armar la vista: los textos y los enlaces dependen de él. Si
+	// falla cerrado (interruptor apagado, origen o ruta ajenos), la vista usa texto neutro y el
+	// bloqueo se muestra con el mensaje exacto del modo.
+	let liveConfig;
+	let modeError;
+	try {
+		liveConfig = resolveLiveMode({ mode: params.mode, hostname: location.hostname, origin: location.origin, basePath: pageBasePath() });
+	} catch (error) { modeError = error; }
+	const view = createLobbyView({ role, code: params.code, mode: liveConfig?.mode, actions: {
 		authenticate: () => run(authenticate), create: (title) => run((alive) => create(title, alive)),
 		join: (input) => run((alive) => join(input, alive)),
 		startRound: (input) => run(async () => {
@@ -80,6 +88,10 @@ export function renderLobbyScreen({ role, params, setup }) {
 		copy: (url) => run(async () => {
 			if (!navigator.clipboard?.writeText) throw new Error("Copiá el enlace visible: este navegador no permite copiar automáticamente.");
 			await navigator.clipboard.writeText(url); view.say("Enlace copiado.");
+		}),
+		copyUid: (uid) => run(async () => {
+			if (!navigator.clipboard?.writeText) throw new Error("Copiá el UID visible: este navegador no permite copiar automáticamente.");
+			await navigator.clipboard.writeText(uid); view.say("UID copiado.");
 		}),
 	} });
 
@@ -211,8 +223,9 @@ export function renderLobbyScreen({ role, params, setup }) {
 
 	function links(code) {
 		const basePath = location.pathname.endsWith("/") ? location.pathname : location.pathname.replace(/[^/]*$/u, "");
-		const options = { origin: location.origin, basePath, code };
-		return { joinUrl: `${joinUrlFor(options)}?modo=emulador`, projectorUrl: `${projectorUrlFor(options)}?modo=emulador` };
+		// Enlaces y QR según el modo: el emulador conserva loopback + `?modo=emulador`; el sitio
+		// publicado comparte el enlace público, alcanzable desde un teléfono.
+		return liveRoomLinks({ mode: liveConfig?.mode, origin: location.origin, basePath, code });
 	}
 
 	async function refreshPresence() {
@@ -301,8 +314,11 @@ export function renderLobbyScreen({ role, params, setup }) {
 		if (!alive()) return;
 		watchConnection();
 		if (!(await created.isAllowlisted())) {
-			// Sin lista de anfitriones: el mensaje trae el UID y el paso manual del dueño.
-			throw new Error(hostAllowlistMessage({ mode: created.config.mode, uid: created.uid() }));
+			// Sin lista de anfitriones: en el sitio publicado el mensaje trae el UID junto a un
+			// botón para copiarlo; en el emulador se conserva el mensaje del paso local.
+			const message = hostAllowlistMessage({ mode: created.config.mode, uid: created.uid() });
+			if (created.config.mode === "publico") { view.notAllowlisted({ uid: created.uid(), message }); return; }
+			throw new Error(message);
 		}
 		if (!alive()) return;
 		if (params.code) {
@@ -373,14 +389,11 @@ export function renderLobbyScreen({ role, params, setup }) {
 		stops.clear();
 		await client?.dispose();
 	};
-	let liveConfig;
-	try {
-		liveConfig = resolveLiveMode({ mode: params.mode, hostname: location.hostname, origin: location.origin, basePath: pageBasePath() });
-		if (role === "admin") {
-			view.say(liveConfig.mode === "publico"
-				? "Entrá con tu cuenta de Google autorizada. Sólo las cuentas de la lista de anfitriones pueden crear salas."
-				: "Usá la cuenta de prueba autorizada del emulador; no es un acceso a producción.");
-		} else queueMicrotask(() => { void run(role === "viewer" ? startViewer : startPlayer); });
-	} catch (error) { block(error.message); }
+	if (modeError) block(modeError.message);
+	else if (role === "admin") {
+		view.say(liveConfig.mode === "publico"
+			? "Entrá con tu cuenta de Google autorizada. Sólo las cuentas de la lista de anfitriones pueden crear salas."
+			: "Usá la cuenta de prueba autorizada del emulador; no es un acceso a producción.");
+	} else queueMicrotask(() => { void run(role === "viewer" ? startViewer : startPlayer); });
 	return view.root;
 }

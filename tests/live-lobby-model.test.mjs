@@ -38,7 +38,11 @@ import {
 	isSeat,
 	joinBlockReason,
 	LIVE_ERROR,
+	LIVE_PAGES_BASE_PATH,
+	LIVE_PAGES_ORIGIN,
 	LiveError,
+	liveRoomLinks,
+	lobbyCopy,
 	normalizeAlias,
 	prepareBoardArtifact,
 	reconnectBlockReason,
@@ -1194,4 +1198,66 @@ test("los borrados del fin de partida son exclusivos del anfitrión y recíproco
 	assert.match(claimWrite, /now - root\.child\('codeAttempts'\)\.child\(\$uid\)\.val\(\) > 20000/u, "sólo con el intento vencido");
 	assert.match(claimWrite, /codeAttempts/u, "exige el intento en la misma escritura");
 	assert.equal(rules.codeClaims["$uid"][".read"].includes("auth.uid === $uid"), true, "la lectura del código reclamado no cambia");
+});
+
+// --- enlaces y textos según el modo resuelto (T4) ---------------------------
+
+test("los enlaces del modo público abren desde un teléfono y nunca llevan ?modo=emulador", () => {
+	const links = liveRoomLinks({
+		mode: "publico",
+		origin: LIVE_PAGES_ORIGIN,
+		basePath: LIVE_PAGES_BASE_PATH,
+		code: "000042",
+	});
+	assert.equal(links.joinUrl, "https://d-yanez.github.io/jla-dinamicas-biblicas/#/juego/sopa/sala/000042");
+	assert.equal(links.projectorUrl, "https://d-yanez.github.io/jla-dinamicas-biblicas/#/juego/sopa/pantalla/000042");
+	for (const url of [links.joinUrl, links.projectorUrl]) {
+		assert.equal(/127\.0\.0\.1|localhost|\[?::1\]?|modo=emulador/u.test(url), false, `enlace no alcanzable: ${url}`);
+	}
+});
+
+test("el modo público usa el origen y la ruta publicados aunque la página se abra desde loopback", () => {
+	const links = liveRoomLinks({ mode: "publico", origin: "http://127.0.0.1:8000", basePath: "/", code: "123456" });
+	assert.equal(links.joinUrl, `${LIVE_PAGES_ORIGIN}${LIVE_PAGES_BASE_PATH}#/juego/sopa/sala/123456`);
+	assert.equal(links.projectorUrl, `${LIVE_PAGES_ORIGIN}${LIVE_PAGES_BASE_PATH}#/juego/sopa/pantalla/123456`);
+});
+
+test("el modo emulador conserva el enlace de siempre con ?modo=emulador", () => {
+	const links = liveRoomLinks({ mode: "emulator", origin: "http://127.0.0.1:8123", basePath: "/", code: "000042" });
+	assert.equal(links.joinUrl, "http://127.0.0.1:8123/#/juego/sopa/sala/000042?modo=emulador");
+	assert.equal(links.projectorUrl, "http://127.0.0.1:8123/#/juego/sopa/pantalla/000042?modo=emulador");
+	const subpath = liveRoomLinks({ mode: "emulator", origin: "http://localhost:8000", basePath: "/jla/", code: "123456" });
+	assert.equal(subpath.joinUrl, "http://localhost:8000/jla/#/juego/sopa/sala/123456?modo=emulador");
+});
+
+test("un modo sin resolver o un código inválido no producen enlaces", () => {
+	for (const mode of [undefined, null, "disabled", "auto", "publico "]) {
+		assert.throws(
+			() => liveRoomLinks({ mode, origin: LIVE_PAGES_ORIGIN, basePath: LIVE_PAGES_BASE_PATH, code: "000042" }),
+			(error) => error.code === LIVE_ERROR.productionDisabled,
+			`el modo ${String(mode)} no puede armar enlaces`,
+		);
+	}
+	assert.throws(() => liveRoomLinks({ mode: "publico", code: "12345" }), (error) => error.code === LIVE_ERROR.invalidCode);
+});
+
+test("los textos del modo emulador siguen avisando que Firebase está emulado", () => {
+	const copy = lobbyCopy("emulator");
+	assert.equal(copy.badge, "Piloto local · Firebase emulado");
+	assert.equal(copy.login, "Entrar como administrador de prueba");
+	assert.match(copy.hint, /localhost/u);
+	assert.match(copy.connected, /emulador/u);
+	assert.match(copy.status, /piloto local/u);
+});
+
+test("los textos del sitio publicado son neutros y el anfitrión entra con Google", () => {
+	for (const mode of ["publico", null, undefined]) {
+		const copy = lobbyCopy(mode);
+		const all = [copy.badge, copy.hint, copy.status, copy.login, copy.connected, copy.reconnecting].join(" | ");
+		assert.equal(/emulad|localhost|127\.0\.0\.1/iu.test(all), false, `texto de ${String(mode)}: ${all}`);
+		assert.equal(copy.login, "Entrar con Google");
+		assert.equal(copy.copyUid, "Copiar UID");
+		assert.match(copy.allowlistUidLabel, /UID/u);
+		assert.match(copy.allowlistHint, /allowlist/u);
+	}
 });

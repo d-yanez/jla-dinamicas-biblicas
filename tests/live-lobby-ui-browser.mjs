@@ -134,6 +134,8 @@ try {
 		projectorUrl = await admin.locator("[data-live-projector-url]").getAttribute("href");
 		assert.equal(joinUrl, `${origin}/#/juego/sopa/sala/${code}?modo=emulador`);
 		assert.equal(projectorUrl, `${origin}/#/juego/sopa/pantalla/${code}?modo=emulador`);
+		// El modo emulador conserva su texto de siempre (el sitio publicado usa texto neutro).
+		await admin.getByText("Piloto local · Firebase emulado", { exact: true }).waitFor();
 		const decoded = await image.evaluate(async (img) => {
 			await img.decode();
 			const canvas = document.createElement("canvas"); canvas.width = img.naturalWidth; canvas.height = img.naturalHeight;
@@ -148,7 +150,14 @@ try {
 	const ana = await newPage({ width: 390, height: 844 });
 	let anaUid;
 	await step("participante móvil entra con avatar y sin recibir el tablero privado", async () => {
+		await ana.page.setViewportSize({ width: 360, height: 640 });
 		await ana.page.goto(joinUrl);
+		await ana.page.getByRole("textbox", { name: "Nombre o alias" }).waitFor();
+		assert.equal(await ana.page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), true, "sin desborde horizontal a 360x640");
+		const targets = await ana.page.locator("[data-action=join], #live-code, #live-alias, .live-lobby__avatar-choice").evaluateAll((nodes) => nodes.map((node) => node.getBoundingClientRect().height));
+		assert.ok(targets.length > 0 && targets.every((height) => height >= 44), `objetivos táctiles de 44px: ${targets.join(", ")}`);
+		await ana.page.screenshot({ path: "/tmp/jla-live-lobby-player-join-360x640.png", fullPage: true });
+		await ana.page.setViewportSize({ width: 390, height: 844 });
 		await ana.page.getByRole("textbox", { name: "Nombre o alias" }).fill("Ana");
 		await ana.page.getByRole("radio", { name: "Cruz", exact: true }).check();
 		await ana.page.getByRole("button", { name: "Entrar a la sala", exact: true }).click();
@@ -255,6 +264,19 @@ try {
 		await bruno.page.mouse.up();
 		await bruno.page.locator("[data-round-feedback]").filter({ hasText: "No coincide" }).waitFor();
 		assert.equal((await host.get(`rooms/${roomId}/round/attempts/${brunoUid}`)).answerKey, "r0c0-r0c1");
+	});
+	await step("la ronda del jugador no desborda en 360x640 ni en 390x844", async () => {
+		for (const size of [{ width: 360, height: 640 }, { width: 390, height: 844 }]) {
+			await ana.page.setViewportSize(size);
+			await ana.page.locator('[data-round-cell="0"]').waitFor();
+			assert.equal(
+				await ana.page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1),
+				true,
+				`desborde horizontal a ${size.width}x${size.height}`,
+			);
+			await ana.page.screenshot({ path: `/tmp/jla-live-round-player-${size.width}x${size.height}.png`, fullPage: true });
+		}
+		await ana.page.setViewportSize({ width: 390, height: 844 });
 	});
 	await step("expulsión libera cupo y no cambia la identidad expulsada al recargar", async () => {
 		const uid = await publicPlayerUid(bruno.page);
