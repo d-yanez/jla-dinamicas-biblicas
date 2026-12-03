@@ -20,7 +20,7 @@ import {
 import { clear, el, uniqueId } from "./dom.js";
 import { renderSopaGrid, solutionHighlights, solutionRows } from "./grid.js";
 
-export function renderSopaLiveSetup({ initial, warnings = [], storageError = "", onSave }) {
+export function renderSopaLiveSetup({ initial, warnings = [], storageError = "", onSave, onLaunch }) {
 	const uid = uniqueId("sopa-live");
 	const state = {
 		setup: initial,
@@ -41,6 +41,18 @@ export function renderSopaLiveSetup({ initial, warnings = [], storageError = "",
 	const statusLine = el("p", { class: "live-setup__status", role: "status", "aria-live": "polite" });
 	const previewsBox = el("div", { class: "live-setup__previews" });
 	const generateButton = el("button", { class: "btn btn--primary", type: "button", onclick: () => generate() });
+	const launchButton = onLaunch ? el("button", {
+		class: "btn btn--primary", type: "button", "data-live-launch": "",
+		onclick: async () => {
+			launchButton.disabled = true;
+			try { await onLaunch(state.setup); }
+			catch (error) {
+				state.status = { ok: false, message: error.message ?? "No se pudo abrir el piloto local." };
+				syncStatus();
+			}
+			finally { launchButton.disabled = !state.persisted; }
+		},
+	}, "Continuar: crear sala de prueba") : null;
 
 	function persist(successMessage) {
 		const result = onSave(state.setup) ?? { ok: false, error: "No hay guardado disponible." };
@@ -253,6 +265,10 @@ export function renderSopaLiveSetup({ initial, warnings = [], storageError = "",
 		actions.append(badge);
 		previewsBox.append(actions);
 		const approvedSaved = approved && state.persisted;
+		if (approved && launchButton) {
+			launchButton.disabled = !approvedSaved;
+			previewsBox.append(launchButton, el("p", { class: "field__hint" }, "Piloto de lobby en localhost, con emuladores. No usa Firebase real."));
+		}
 		previewsBox.append(
 			el(
 				"div",

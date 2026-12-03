@@ -1,0 +1,240 @@
+#!/usr/bin/env node
+// Real browser + public DOM + local SDK/emulators. No production endpoints or fake UI data.
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import { createServer } from "node:http";
+import { extname, resolve, sep } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const ROOT = fileURLToPath(new URL("../", import.meta.url));
+const PROJECT = "demo-jla-live-lobby";
+let server;
+let browser;
+let closeFixtures;
+const passed = [];
+const problems = [];
+const mime = { ".html": "text/html", ".js": "text/javascript", ".mjs": "text/javascript", ".css": "text/css", ".json": "application/json", ".svg": "image/svg+xml", ".png": "image/png", ".webmanifest": "application/manifest+json", ".woff2": "font/woff2", ".mp3": "audio/mpeg", ".wav": "audio/wav" };
+
+async function step(name, run) { await run(); passed.push(name); console.log(`ok - ${name}`); }
+// RTDB returns dense numeric child maps as arrays. Preserve every key and value.
+function canonical(value) {
+	if (value && typeof value === "object") return Object.fromEntries(Object.entries(value).map(([key, child]) => [key, canonical(child)]));
+	return value;
+}
+async function staticServer() {
+	server = createServer(async (request, response) => {
+		try {
+			const path = decodeURIComponent(new URL(request.url, "http://127.0.0.1").pathname);
+			const relative = path === "/" ? "/index.html" : path;
+			const file = resolve(ROOT, `.${relative}`);
+			const roots = ["/src/", "/assets/", "/config/", "/data/", "/published/"];
+			const allowed = roots.some((prefix) => relative.startsWith(prefix)) || ["/index.html", "/version.json", "/manifest.webmanifest", "/favicon.svg"].includes(relative);
+			if (!allowed || relative.split("/").some((part) => part.startsWith(".")) || !file.startsWith(ROOT) || file.includes(`${sep}node_modules${sep}`)) {
+				response.writeHead(403).end("Forbidden"); return;
+			}
+			const body = await readFile(file);
+			response.writeHead(200, { "content-type": mime[extname(file)] ?? "application/octet-stream", "cache-control": "no-store" });
+			response.end(body);
+		} catch { response.writeHead(404).end("Not found"); }
+	});
+	await new Promise((done, reject) => { server.once("error", reject); server.listen(0, "127.0.0.1", done); });
+	return `http://127.0.0.1:${server.address().port}`;
+}
+
+async function publicPlayerUid(page) {
+	return page.evaluate(async () => {
+		const api = await import("/src/live/lobby/index.js");
+		const sdk = await api.loadLiveFirebase();
+		const c = api.LIVE_EMULATOR_CONFIG;
+		const app = sdk.app.initializeApp({ apiKey: c.apiKey, authDomain: c.authDomain, projectId: c.projectId, databaseURL: c.databaseURL }, `jla-live-${c.projectId}-player-default`);
+		return sdk.auth.initializeAuth(app, { persistence: sdk.auth.browserLocalPersistence }).currentUser?.uid;
+	});
+}
+
+async function transport(page, online) {
+	await page.evaluate(async (goOnline) => {
+		const api = await import("/src/live/lobby/index.js");
+		const sdk = await api.loadLiveFirebase();
+		const c = api.LIVE_EMULATOR_CONFIG;
+		const app = sdk.app.initializeApp({ apiKey: c.apiKey, authDomain: c.authDomain, projectId: c.projectId, databaseURL: c.databaseURL }, `jla-live-${c.projectId}-player-default`);
+		const db = sdk.database.getDatabase(app);
+		if (goOnline) sdk.database.goOnline(db); else sdk.database.goOffline(db);
+	}, online);
+}
+
+try {
+	assert.equal(process.env.GCLOUD_PROJECT, PROJECT);
+	assert.equal(process.env.FIREBASE_AUTH_EMULATOR_HOST, "127.0.0.1:9299");
+	assert.equal(process.env.FIREBASE_DATABASE_EMULATOR_HOST, "127.0.0.1:9200");
+	const { chromium } = await import("playwright");
+	const fixtures = await import("./live-lobby/helpers.mjs");
+	closeFixtures = fixtures.closeAllSessions;
+	await fixtures.resetDatabase();
+	const host = await fixtures.openHost(); // Allowlist setup only; browser still authenticates and the server authorizes every action.
+	const origin = await staticServer();
+	const channel = process.env.JLA_BROWSER_CHANNEL ?? "chrome";
+	browser = await chromium.launch(channel === "chromium" ? {} : { channel });
+	const contexts = [];
+	async function newPage(viewport = { width: 1100, height: 900 }) {
+		const context = await browser.newContext({ viewport, serviceWorkers: "block" });
+		contexts.push(context);
+		context.setDefaultTimeout(15_000);
+		await context.route("**/*", async (route) => {
+			const url = new URL(route.request().url());
+			if (url.hostname !== "127.0.0.1" || ![new URL(origin).port, "9299", "9200"].includes(url.port)) {
+				problems.push("request outside the permitted local services"); await route.abort();
+			} else await route.continue();
+		});
+		const page = await context.newPage();
+		page.on("pageerror", (error) => problems.push(error.message));
+		page.on("dialog", (dialog) => { void dialog.accept(); }); // App confirmations, isolated emulator fixtures only.
+		return { page, context };
+	}
+	const { page: admin } = await newPage();
+	const requests = [];
+	admin.on("request", (request) => requests.push(request.url()));
+	let expectedBoard;
+	let code;
+	let roomId;
+	await step("rutas clásicas y configuración arrancan sin SDK ni tráfico Firebase", async () => {
+		await admin.goto(`${origin}/#/juego/sopa`);
+		await admin.locator("main#contenido").waitFor();
+		await admin.goto(`${origin}/#/juego/sopa/multijugador`);
+		await admin.getByRole("heading", { name: "Configurar tablero de sopa de letras" }).waitFor();
+		assert.equal(requests.some((url) => /jla-live-(firebase|qr)\.js|127\.0\.0\.1:(9299|9200)/u.test(url)), false);
+	});
+	await step("aprobación y traspaso del tablero exacto al administrador autorizado", async () => {
+		await admin.getByRole("textbox", { name: "Palabra 1", exact: true }).fill("PRIVADAPRUEBA");
+		await admin.getByRole("button", { name: "Generar 3 variantes", exact: true }).click();
+		await admin.getByRole("button", { name: "Aprobar esta variante", exact: true }).click();
+		expectedBoard = await admin.evaluate(async () => {
+			const storage = await import("/src/core/sopa-live-storage.js");
+			const api = await import("/src/live/lobby/index.js");
+			return api.prepareBoardArtifact(storage.readStoredLiveSetup().state).board;
+		});
+		assert.ok(expectedBoard);
+		await admin.locator("[data-live-launch]").click();
+		await admin.getByRole("button", { name: "Entrar como administrador de prueba" }).click();
+		await admin.getByRole("button", { name: "Crear sala con el tablero aprobado" }).click();
+		await admin.locator("[data-live-code]").waitFor({ state: "visible" });
+		code = (await admin.locator("[data-live-code]").innerText()).trim();
+		assert.match(code, /^[0-9]{6}$/u);
+		// Correlation fixture read, not authorization evidence; the actual board read uses the authorized public SDK.
+		roomId = (await fixtures.ownerGet(`roomCodes/${code}`)).roomId;
+		const stored = await host.get(`rooms/${roomId}/board`);
+		assert.equal(stored.grid, expectedBoard.grid);
+		assert.deepEqual(canonical(stored), canonical(expectedBoard));
+	});
+	let joinUrl;
+	let projectorUrl;
+	await step("QR real decodifica la URL con subruta y modo explícito", async () => {
+		const image = admin.locator("[data-live-qr]");
+		await image.waitFor({ state: "visible" });
+		joinUrl = await admin.locator("[data-live-join-url]").getAttribute("href");
+		projectorUrl = await admin.locator("[data-live-projector-url]").getAttribute("href");
+		assert.equal(joinUrl, `${origin}/#/juego/sopa/sala/${code}?modo=emulador`);
+		assert.equal(projectorUrl, `${origin}/#/juego/sopa/pantalla/${code}?modo=emulador`);
+		const decoded = await image.evaluate(async (img) => {
+			await img.decode();
+			const canvas = document.createElement("canvas"); canvas.width = img.naturalWidth; canvas.height = img.naturalHeight;
+			const ctx = canvas.getContext("2d"); ctx.drawImage(img, 0, 0);
+			const api = await import("/src/live/lobby/index.js");
+			return api.readQrFromImageData(ctx.getImageData(0, 0, canvas.width, canvas.height));
+		});
+		assert.equal(decoded, joinUrl);
+		const subpath = await admin.evaluate(async () => (await import("/src/live/lobby/index.js")).joinUrlFor({ origin: location.origin, basePath: "/jla/", code: "123456" }));
+		assert.equal(subpath, `${origin}/jla/#/juego/sopa/sala/123456`);
+	});
+	const ana = await newPage({ width: 390, height: 844 });
+	let anaUid;
+	await step("participante móvil entra con avatar y sin recibir el tablero privado", async () => {
+		await ana.page.goto(joinUrl);
+		await ana.page.getByRole("textbox", { name: "Nombre o alias" }).fill("Ana");
+		await ana.page.getByRole("radio", { name: "Cruz", exact: true }).check();
+		await ana.page.getByRole("button", { name: "Entrar a la sala", exact: true }).click();
+		await ana.page.locator("[data-live-member]").filter({ hasText: "Ana" }).waitFor();
+		await admin.getByText("1/30 participantes · 1 conectados", { exact: true }).waitFor();
+		anaUid = await publicPlayerUid(ana.page);
+		assert.ok(anaUid);
+		assert.equal((await ana.page.locator("body").innerText()).includes("PRIVADAPRUEBA"), false);
+		assert.equal(await ana.page.locator(".sopa-grid__cell").count(), 0);
+		assert.equal(await ana.page.evaluate(() => localStorage.getItem("jla.v2.sopa.liveSetup")), null);
+		assert.equal(await ana.page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), true);
+		await ana.page.screenshot({ path: "/tmp/jla-live-lobby-player.png", fullPage: true });
+	});
+	await step("reload conserva UID, alias y único cupo incluso con ingreso bloqueado", async () => {
+		await admin.getByRole("button", { name: "Bloquear ingreso", exact: true }).click();
+		await admin.getByRole("button", { name: "Permitir ingreso", exact: true }).waitFor();
+		await ana.page.reload();
+		await ana.page.getByText("Volviste a tu lugar con la misma identidad y alias.", { exact: true }).waitFor();
+		assert.ok((await publicPlayerUid(ana.page)) === anaUid);
+		assert.equal(Object.keys(await host.get(`rooms/${roomId}/members`)).length, 1);
+	});
+	await step("desconexión real del SDK y reconexión vuelven a registrar presencia", async () => {
+		await transport(ana.page, false);
+		await admin.getByText("1/30 participantes · 0 conectados", { exact: true }).waitFor();
+		await transport(ana.page, true);
+		await admin.getByText("1/30 participantes · 1 conectados", { exact: true }).waitFor();
+		assert.ok((await publicPlayerUid(ana.page)) === anaUid);
+	});
+	const denied = await newPage();
+	await step("bloqueo rechaza un participante nuevo y conserva todos los datos de sala", async () => {
+		await denied.page.goto(joinUrl);
+		await denied.page.getByRole("textbox", { name: "Nombre o alias" }).fill("Bruno");
+		// Fixture snapshot uses the test-only emulator owner bypass; the browser rejection remains public.
+		const before = fixtures.snapshotHash(await fixtures.ownerGet(`rooms/${roomId}`));
+		await denied.page.getByRole("button", { name: "Entrar a la sala", exact: true }).click();
+		await denied.page.getByRole("alert").filter({ hasText: "La sala está bloqueada" }).waitFor();
+		assert.equal(fixtures.snapshotHash(await fixtures.ownerGet(`rooms/${roomId}`)), before);
+		await denied.context.close();
+		await admin.getByRole("button", { name: "Permitir ingreso", exact: true }).click();
+	});
+	const bruno = await newPage({ width: 360, height: 780 });
+	await step("otro dispositivo recibe su propia identidad y el proyector no recibe controles administrativos", async () => {
+		await bruno.page.goto(joinUrl);
+		await bruno.page.getByRole("textbox", { name: "Nombre o alias" }).fill("Bruno");
+		await bruno.page.getByRole("button", { name: "Entrar a la sala", exact: true }).click();
+		await admin.getByText("2/30 participantes · 2 conectados", { exact: true }).waitFor();
+		assert.ok((await publicPlayerUid(bruno.page)) !== anaUid);
+	});
+	const projector = await newPage({ width: 1280, height: 800 });
+	await step("pantalla pública muestra el roster, sin PIN, soluciones ni acciones de anfitrión", async () => {
+		await projector.page.goto(projectorUrl);
+		await projector.page.getByText("2/30 participantes · 2 conectados", { exact: true }).waitFor();
+		assert.equal(await projector.page.locator("[data-action=lock],[data-action=kick],[data-action=close],[data-action=create],[data-action=authenticate]").count(), 0);
+		assert.equal((await projector.page.locator("body").innerText()).includes("PRIVADAPRUEBA"), false);
+		await projector.page.screenshot({ path: "/tmp/jla-live-lobby-projector.png", fullPage: true });
+		await admin.screenshot({ path: "/tmp/jla-live-lobby-admin.png", fullPage: true });
+	});
+	await step("expulsión libera cupo y no cambia la identidad expulsada al recargar", async () => {
+		const uid = await publicPlayerUid(bruno.page);
+		await admin.getByRole("button", { name: "Expulsar a Bruno", exact: true }).click();
+		await bruno.page.getByRole("alert").filter({ hasText: "sacó de esta sala" }).waitFor();
+		await bruno.page.reload();
+		await bruno.page.getByRole("alert").filter({ hasText: "sacó de esta sala" }).waitFor();
+		assert.ok((await publicPlayerUid(bruno.page)) === uid);
+		assert.equal(Object.keys(await host.get(`rooms/${roomId}/members`)).length, 1);
+	});
+	await step("cierre llega a participantes y proyector; navegar fuera elimina la presencia", async () => {
+		await ana.page.goto(`${origin}/#/`);
+		await admin.getByText("1/30 participantes · 0 conectados", { exact: true }).waitFor();
+		await admin.getByRole("button", { name: "Cerrar sala", exact: true }).click();
+		await projector.page.getByRole("alert").filter({ hasText: "cerró la sala" }).waitFor();
+		assert.equal((await host.get(`rooms/${roomId}/meta`)).status, "GAME_CANCELLED");
+		await admin.goto(`${origin}/#/juego/sopa`);
+		await admin.locator("main#contenido").waitFor();
+		assert.equal(await admin.locator(".live-lobby").count(), 0);
+	});
+	assert.deepEqual(problems, [], "sin errores de página ni tráfico fuera de los servicios locales");
+	console.log(`PASS - ${passed.length} comprobaciones públicas de lobby local; no prueba de hardware ni aprobación de producción.`);
+} catch (error) {
+	console.error(`FAIL después de ${passed.length} comprobaciones: ${error.message}`);
+	process.exitCode = 1;
+} finally {
+	try { await browser?.close(); } catch (error) { console.error(`FAIL browser cleanup: ${error.message}`); process.exitCode = 1; }
+	try { await closeFixtures?.(); } catch (error) { console.error(`FAIL fixture cleanup: ${error.message}`); process.exitCode = 1; }
+	if (server) {
+		server.closeAllConnections();
+		await new Promise((done, reject) => server.close((error) => error ? reject(error) : done())).catch((error) => { console.error(`FAIL server cleanup: ${error.message}`); process.exitCode = 1; });
+	}
+}
