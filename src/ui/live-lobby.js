@@ -1,0 +1,126 @@
+// Lobby presentation only. Untrusted aliases and messages are always text nodes.
+import { el } from "./dom.js";
+import { AVATAR_IDS } from "../live/lobby/index.js";
+
+const AVATARS = {
+	dove: ["🕊️", "Paloma"], cross: ["✝️", "Cruz"], fire: ["🔥", "Fuego"], sheep: ["🐑", "Oveja"],
+	lion: ["🦁", "León"], bible: ["📖", "Biblia"], crown: ["👑", "Corona"], fish: ["🐟", "Pez"],
+	olive: ["🫒", "Olivo"], anchor: ["⚓", "Ancla"], light: ["💡", "Luz"], heart: ["❤️", "Corazón"],
+};
+
+export function createLobbyView({ role, code = "", actions }) {
+	const admin = role === "admin";
+	const projector = role === "viewer";
+	let busy = false;
+	const status = el("p", { class: "notice notice--info", role: "status", "aria-live": "polite" }, "Preparando el piloto local…");
+	const connection = el("p", { class: "live-lobby__connection", role: "status" }, "Sin conexión iniciada");
+	const headings = { admin: "Administrar sala", viewer: "JLA Live · pantalla pública", player: "Entrar a JLA Live" };
+	const title = el("h1", {}, headings[role]);
+	const root = el("main", { class: `page live-lobby${projector ? " live-lobby--projector play" : ""}`, id: "contenido", tabindex: "-1" },
+		el("p", { class: "badge badge--gold" }, "Piloto local · Firebase emulado"), title,
+		el("p", { class: "field__hint" }, "Sin servicios pagos ni conexión con la base real. El QR de localhost todavía no permite entrar desde otros teléfonos."),
+		connection, status);
+	const login = admin ? el("button", { type: "button", class: "btn btn--primary", "data-action": "authenticate", onclick: () => actions.authenticate() }, "Entrar como administrador de prueba") : null;
+	if (login) root.append(login);
+	const titleInput = el("input", { class: "input", id: "live-title", value: "Sopa de letras · JLA", maxlength: "80", required: true });
+	const createButton = el("button", { type: "submit", class: "btn btn--primary", "data-action": "create" }, "Crear sala con el tablero aprobado");
+	const createForm = el("form", { class: "panel live-lobby__form", hidden: true },
+		el("label", { for: "live-title", class: "field__label" }, "Título de la sala"), titleInput,
+		el("p", { class: "field__hint" }, "Se usa exactamente el tablero aprobado, sin regenerarlo ni compartir sus soluciones."), createButton);
+	createForm.addEventListener("submit", (event) => { event.preventDefault(); void actions.create(titleInput.value); });
+	if (admin) root.append(createForm);
+	const codeInput = el("input", { class: "input", id: "live-code", value: code, type: "text", inputmode: "numeric", pattern: "[0-9]{6}", maxlength: "6", required: true, autocomplete: "off" });
+	const aliasInput = el("input", { class: "input", id: "live-alias", type: "text", minlength: "2", maxlength: "20", required: true, autocomplete: "nickname" });
+	const avatars = el("fieldset", { class: "live-lobby__avatars" }, el("legend", {}, "Elegí tu avatar"));
+	for (const id of AVATAR_IDS) {
+		const [glyph, label] = AVATARS[id];
+		avatars.append(el("label", { class: "live-lobby__avatar-choice" },
+			el("input", { type: "radio", name: "live-avatar", value: id, checked: id === "dove" }),
+			el("span", { "aria-hidden": "true" }, glyph), el("span", { class: "live-lobby__avatar-label" }, label)));
+	}
+	const joinForm = el("form", { class: "panel live-lobby__form" },
+		el("label", { class: "field__label", for: "live-code" }, "Código de seis dígitos"), codeInput,
+		el("label", { class: "field__label", for: "live-alias" }, "Nombre o alias"), aliasInput, avatars,
+		el("button", { type: "submit", class: "btn btn--primary", "data-action": "join" }, "Entrar a la sala"));
+	joinForm.addEventListener("submit", (event) => {
+		event.preventDefault();
+		void actions.join({ code: codeInput.value, alias: aliasInput.value, avatar: joinForm.querySelector("input[name=live-avatar]:checked").value });
+	});
+	if (role === "player") root.append(joinForm);
+	const codeDisplay = el("p", { class: "live-lobby__code", "data-live-code": "", "aria-label": "Código de la sala" });
+	const roomStatus = el("p", { class: "live-lobby__state", role: "status" });
+	const mine = el("p", { class: "live-lobby__mine", "data-live-member": "" });
+	const count = el("p", { class: "live-lobby__count", "data-live-count": "" });
+	const roster = el("ul", { class: "live-lobby__roster", "aria-label": "Participantes", "data-live-roster": "" });
+	const joinLink = el("a", { class: "live-lobby__link", target: "_blank", rel: "noopener noreferrer", "data-live-join-url": "" });
+	const projectorLink = el("a", { class: "btn btn--ghost", target: "_blank", rel: "noopener noreferrer", "data-live-projector-url": "" }, "Abrir pantalla pública");
+	const qr = el("img", { class: "live-lobby__qr", alt: "QR con el enlace de ingreso a esta sala", width: "256", height: "256", "data-live-qr": "", hidden: true });
+	const copyButton = el("button", { class: "btn btn--ghost", type: "button", "data-action": "copy", onclick: () => actions.copy(joinLink.href) }, "Copiar enlace");
+	const share = el("section", { class: "panel live-lobby__share" }, el("h2", {}, "Compartir sala"), codeDisplay, qr, joinLink, copyButton);
+	if (admin) share.append(projectorLink);
+	const people = el("section", { class: "panel" }, el("h2", {}, "Sala de espera"), mine, count, roomStatus, roster);
+	const room = el("div", { class: "live-lobby__layout", hidden: true }, people);
+	if (admin || projector) room.append(share);
+	const lock = admin ? el("button", { class: "btn btn--ghost", type: "button", "data-action": "lock", onclick: () => actions.lock() }, "Bloquear ingreso") : null;
+	const close = admin ? el("button", { class: "btn btn--ghost", type: "button", "data-action": "close", onclick: () => actions.close() }, "Cerrar sala") : null;
+	if (admin) people.append(el("div", { class: "form-actions" }, lock, close));
+	root.append(room, el("a", { class: "btn btn--ghost", href: "#/" }, "Volver al inicio"));
+
+	function setBusy(value) {
+		busy = value;
+		root.setAttribute("aria-busy", String(value));
+		for (const button of root.querySelectorAll("button")) button.disabled = value || button.dataset.ineligible === "true";
+	}
+	function say(message, error = false) {
+		status.textContent = message;
+		status.className = `notice ${error ? "notice--warn" : "notice--info"}`;
+		status.setAttribute("role", error ? "alert" : "status");
+	}
+	return {
+		root, say, setBusy,
+		connected(value) { connection.textContent = value ? "Conectado al emulador local" : "Reconectando con el emulador local…"; },
+		adminReady(approved) {
+			login.hidden = true;
+			createForm.hidden = false;
+			createButton.dataset.ineligible = String(!approved);
+			createButton.disabled = !approved || busy;
+		},
+		block(message) {
+			say(message, true); joinForm.hidden = true; createForm.hidden = true; if (login) login.hidden = true;
+			connection.textContent = "Esta sala no está disponible para esta sesión.";
+			roomStatus.textContent = "Sala no disponible";
+			for (const button of root.querySelectorAll("button")) { button.dataset.ineligible = "true"; button.disabled = true; }
+		},
+		showRoom({ code: roomCode, joinUrl, projectorUrl, member }) {
+			joinForm.hidden = true; createForm.hidden = true; if (login) login.hidden = true;
+			room.hidden = false; codeDisplay.textContent = roomCode;
+			joinLink.href = joinUrl; joinLink.textContent = joinUrl;
+			projectorLink.href = projectorUrl;
+			if (member) mine.textContent = `${member.alias} · tu lugar es el ${Number(member.seat) + 1}.`;
+		},
+		showQr(dataUrl) { qr.src = dataUrl; qr.hidden = false; },
+		draw(snapshot, uid) {
+			title.textContent = snapshot.title || "JLA Live · sala de espera";
+			count.textContent = `${snapshot.seatsTaken ?? 0}/30 participantes · ${snapshot.connectedCount ?? 0} conectados`;
+			const closed = snapshot.status === "GAME_CANCELLED";
+			if (closed) roomStatus.textContent = "Sala cerrada";
+			else if (snapshot.locked) roomStatus.textContent = "Ingreso bloqueado · quienes ya entraron pueden reconectarse";
+			else roomStatus.textContent = "Ingreso abierto · esperando a los participantes";
+			if (lock) {
+				lock.textContent = snapshot.locked ? "Permitir ingreso" : "Bloquear ingreso";
+				lock.dataset.ineligible = String(closed); close.dataset.ineligible = String(closed);
+			}
+			const connected = new Set(snapshot.connectedUids ?? []);
+			roster.replaceChildren(...(snapshot.roster ?? []).map((person) => {
+				const row = el("li", { class: "live-lobby__person" },
+					el("span", { class: "live-lobby__glyph", "aria-hidden": "true" }, AVATARS[person.avatar]?.[0] ?? "👤"),
+					el("span", { class: "live-lobby__person-name" }, person.alias),
+					el("span", { class: "live-lobby__presence" }, connected.has(person.uid) ? "Conectado" : "Sin conexión"));
+				if (admin && !closed) row.append(el("button", { class: "btn btn--ghost btn--small", type: "button", "data-action": "kick", "aria-label": `Expulsar a ${person.alias}`, onclick: () => actions.kick(person.uid, person.alias) }, "Expulsar"));
+				if (person.uid === uid) row.dataset.self = "true";
+				return row;
+			}));
+			setBusy(busy);
+		},
+	};
+}

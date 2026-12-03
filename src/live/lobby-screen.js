@@ -1,0 +1,247 @@
+// Owns one mounted Live view, its SDK lease, subscriptions and asynchronous results.
+import { createLobbyView } from "../ui/live-lobby.js";
+import { toHash } from "../core/router.js";
+import {
+	createLiveClient, createJoinQrDataUrl, joinUrlFor, projectorUrlFor,
+	prepareBoardArtifact, resolveLiveConfig, isRoomId, LIVE_ERROR, LIVE_DEMO_PROJECT_ID,
+} from "./lobby/index.js";
+
+export function renderLobbyScreen({ role, params, setup }) {
+	let client;
+	let pendingClient;
+	let playerLogin;
+	let room;
+	let snapshot;
+	let disposed = false;
+	let terminal = false;
+	let busy = false;
+	let operation = 0;
+	let connected = false;
+	let watchingConnection = false;
+	let presencePending = false;
+	let presence;
+	let expiryTimer;
+	const stops = new Set();
+	const view = createLobbyView({ role, code: params.code, actions: {
+		authenticate: () => run(authenticate), create: (title) => run((alive) => create(title, alive)),
+		join: (input) => run((alive) => join(input, alive)),
+		lock: () => run(async () => { await client.setLocked(room.roomId, !snapshot?.locked); view.say("Se actualizó el ingreso a la sala."); }),
+		kick: (uid, alias) => { if (confirm(`¿Expulsar a ${alias} de esta sala?`)) void run(async () => { await client.kick(room.roomId, uid); view.say("Participante expulsado; el cupo quedó libre."); }); },
+		close: () => { if (confirm("¿Cerrar esta sala? Ya no se podrá ingresar.")) void run(async () => { await client.close(room.roomId); view.say("Sala cerrada."); }); },
+		copy: (url) => run(async () => {
+			if (!navigator.clipboard?.writeText) throw new Error("Copiá el enlace visible: este navegador no permite copiar automáticamente.");
+			await navigator.clipboard.writeText(url); view.say("Enlace copiado.");
+		}),
+	} });
+
+	function block(message) { terminal = true; view.block(message); }
+	function reportError(error) { if (!disposed && !terminal) view.say(error.message, true); }
+
+	async function run(action) {
+		if (disposed || terminal || busy) return;
+		busy = true;
+		const current = ++operation;
+		let timer;
+		const alive = () => !disposed && operation === current;
+		view.setBusy(true);
+		try {
+			await Promise.race([
+				action(alive),
+				new Promise((_, reject) => { timer = setTimeout(() => reject(new Error("La conexión tarda demasiado. No pudimos confirmar la operación; revisá la sala antes de reintentar.")), 10_000); }),
+			]);
+		} catch (error) {
+			if (alive()) {
+				if (error?.code === LIVE_ERROR.banned) block(error.message);
+				else view.say(error?.message ?? "No se pudo completar la operación local.", true);
+			}
+		} finally {
+			clearTimeout(timer);
+			if (alive()) { operation += 1; busy = false; view.setBusy(false); }
+		}
+	}
+
+	async function getClient() {
+		if (!pendingClient) pendingClient = createLiveClient({
+			mode: params.mode, hostname: location.hostname, projectId: LIVE_DEMO_PROJECT_ID, role,
+		}).then(async (created) => {
+			if (disposed) { await created.dispose(); throw new Error("La pantalla ya fue cerrada."); }
+			client = created;
+			return client;
+		}).catch((error) => { pendingClient = undefined; throw error; });
+		return pendingClient;
+	}
+
+	function watchConnection() {
+		if (watchingConnection || disposed) return;
+		watchingConnection = true;
+		stops.add(client.subscribeConnectionState((value) => {
+			if (disposed || terminal) return;
+			const reconnected = value && !connected;
+			connected = value; view.connected(value);
+			if (reconnected && room && role !== "admin") void refreshPresence();
+		}, reportError));
+	}
+
+	function getPlayer() {
+		if (!playerLogin) playerLogin = getClient().then(async (created) => {
+			await created.signInPlayer(); watchConnection(); return created;
+		}).catch((error) => { playerLogin = undefined; throw error; });
+		return playerLogin;
+	}
+
+	const hintKey = (uid, code) => `jla.v2.live.member.${uid}.${code}`;
+	function readHint(uid, code) {
+		try {
+			const hint = JSON.parse(localStorage.getItem(hintKey(uid, code)) ?? "null");
+			return hint?.code === code && isRoomId(hint.roomId) ? hint : null;
+		} catch { return null; }
+	}
+	function remember(uid, code, roomId) {
+		try { localStorage.setItem(hintKey(uid, code), JSON.stringify({ code, roomId })); return true; }
+		catch { return false; }
+	}
+
+	function links(code) {
+		const basePath = location.pathname.endsWith("/") ? location.pathname : location.pathname.replace(/[^/]*$/u, "");
+		const options = { origin: location.origin, basePath, code };
+		return { joinUrl: `${joinUrlFor(options)}?modo=emulador`, projectorUrl: `${projectorUrlFor(options)}?modo=emulador` };
+	}
+
+	async function refreshPresence() {
+		if (disposed || terminal || presencePending || !room || role === "admin") return;
+		presencePending = true;
+		const currentRoom = room;
+		try {
+			const next = await client.registerPresence(currentRoom.roomId);
+			if (disposed || room !== currentRoom) { await next.clear(); return; }
+			const previous = presence; presence = next;
+			if (previous) await previous.clear();
+		} catch (error) { if (!disposed && !terminal) view.say(error.message, true); }
+		finally { presencePending = false; }
+	}
+
+	async function activate({ roomId, code, member, recovered = false }) {
+		if (disposed) return;
+		room = { roomId, code };
+		const urls = links(code);
+		view.showRoom({ code, member, ...urls });
+		stops.add(client.subscribeLobby(roomId, (state) => {
+			if (disposed || terminal) return;
+			snapshot = state; view.draw(state, client.uid());
+			if (state.status === "GAME_CANCELLED") {
+				if (role !== "admin") block("El administrador cerró la sala.");
+				else view.say("El administrador cerró la sala.");
+			}
+			clearTimeout(expiryTimer);
+			if (Number.isFinite(state.expiresAt)) expiryTimer = setTimeout(() => {
+				if (!disposed) block("La sala venció. Pedile al administrador un código nuevo.");
+			}, Math.max(0, state.expiresAt - Date.now()));
+		}, reportError));
+		if (role === "player") {
+			const checkBan = () => {
+				if (disposed || terminal) return;
+				void client.readOwnBan(roomId).then((ban) => {
+					if (ban && !disposed && !terminal) block("El administrador te sacó de esta sala. Esta identidad no puede volver a entrar.");
+				}).catch(reportError);
+			};
+			stops.add(client.subscribeOwnMember(roomId, (current) => {
+				if (!current) checkBan();
+			}, (error) => {
+				// Revoking membership also revokes the members/ read listener before it can emit null.
+				// The own-ban leaf remains readable; distinguish a kick from an ordinary listener failure.
+				if (disposed || terminal) return;
+				void client.readOwnBan(roomId).then((ban) => {
+					if (disposed || terminal) return;
+					if (ban) block("El administrador te sacó de esta sala. Esta identidad no puede volver a entrar.");
+					else reportError(error);
+				}).catch(reportError);
+			}));
+		}
+		if (role !== "player") void createJoinQrDataUrl({ text: urls.joinUrl, width: 256 }).then((dataUrl) => {
+			if (!disposed && room?.roomId === roomId) view.showQr(dataUrl);
+		}).catch((error) => reportError(new Error(`No se pudo generar el QR: ${error.message}`)));
+		if (role !== "admin" && !recovered) await refreshPresence();
+	}
+
+	async function authenticate(alive) {
+		const created = await getClient();
+		if (!alive()) return;
+		await created.signInHost();
+		if (!alive()) return;
+		watchConnection();
+		if (!(await created.isAllowlisted())) throw new Error("La cuenta demo no está habilitada. Ejecutá node scripts/seed-live-lobby-emulators.mjs en tu entorno local y volvé a intentar.");
+		if (!alive()) return;
+		if (params.code) {
+			const found = await created.lookupCode(params.code);
+			if (!alive()) return;
+			if (found.meta?.hostUid !== created.uid()) throw new Error("Esta sala pertenece a otro administrador.");
+			await activate({ roomId: found.roomId, code: params.code });
+			view.say("Administrador autorizado. Sala recuperada.");
+		} else {
+			const approved = prepareBoardArtifact(setup).ok;
+			view.adminReady(approved);
+			view.say(approved ? "Cuenta demo autorizada. Ya podés crear la sala con el tablero aprobado." : "Primero configurá y aprobá un tablero en este navegador.", !approved);
+		}
+	}
+
+	async function create(title, alive) {
+		const created = await client.createRoom({ setup, title });
+		if (!alive()) return;
+		history.replaceState(null, "", toHash({ name: "liveAdmin", params: { code: created.code, mode: params.mode } }));
+		await activate(created);
+		if (alive()) view.say("Sala creada con el tablero aprobado. Compartí el código o el QR.");
+	}
+
+	async function join(input, alive) {
+		const created = await getPlayer();
+		if (!alive()) return;
+		const joined = await created.joinRoom(input);
+		if (!alive()) return;
+		const stored = remember(created.uid(), input.code, joined.roomId);
+		history.replaceState(null, "", toHash({ name: "livePlayer", params: { code: input.code, mode: params.mode } }));
+		await activate({ ...joined, code: input.code });
+		if (alive()) view.say(stored ? "Ya tenés tu lugar. Esperá al administrador." : "Entraste, pero no se pudo guardar el reingreso automático en este navegador.", !stored);
+	}
+
+	async function startPlayer(alive) {
+		const created = await getPlayer();
+		if (!alive()) return;
+		const hint = params.code && readHint(created.uid(), params.code);
+		if (hint) {
+			try {
+				const member = await created.resumeMembership(hint.roomId);
+				if (!alive()) return;
+				await activate({ ...hint, member, recovered: true });
+				view.say("Volviste a tu lugar con la misma identidad y alias.");
+				return;
+			} catch (error) { if (error.code !== LIVE_ERROR.notAMember) throw error; }
+		}
+		if (alive()) view.say("Ingresá el código, tu alias y tu avatar. No necesitás registrarte.");
+	}
+
+	async function startViewer(alive) {
+		const created = await getClient();
+		await created.signInViewer();
+		if (!alive()) return;
+		watchConnection();
+		const joined = await created.joinViewer({ code: params.code });
+		if (!alive()) return;
+		await activate({ ...joined, code: params.code });
+		if (alive()) view.say("Pantalla pública de solo lectura. Esperando participantes.");
+	}
+
+	view.root.dispose = async () => {
+		if (disposed) return;
+		disposed = true; operation += 1;
+		clearTimeout(expiryTimer);
+		for (const stop of stops) stop();
+		stops.clear();
+		await client?.dispose();
+	};
+	try {
+		resolveLiveConfig({ mode: params.mode, hostname: location.hostname, projectId: LIVE_DEMO_PROJECT_ID });
+		if (role === "admin") view.say("Usá la cuenta de prueba autorizada del emulador; no es un acceso a producción.");
+		else queueMicrotask(() => { void run(role === "viewer" ? startViewer : startPlayer); });
+	} catch (error) { block(error.message); }
+	return view.root;
+}
