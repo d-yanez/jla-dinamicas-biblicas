@@ -492,6 +492,74 @@ ese origen sin cargar el SDK (S5), (c) los textos públicos y el UID copiable, (
 exactamente el enlace publicado y (e) 360x640 y 390x844 no desbordan. Las comprobaciones de móvil en
 emulador (ingreso y ronda) viven en `tests/live-lobby-ui-browser.mjs`.
 
+### Carga y cuotas Spark (evidencia local)
+
+`scripts/load-live-lobby.mjs` corre un escenario completo con el **cliente real** y el **SDK real**
+(no dobles) contra los emuladores y mide cuotas: el anfitrión crea la sala, **30 jugadores entran
+en paralelo** con `joinRoom` (cada uno con su sesión anónima), se registra **una pantalla pública**
+y la presencia de los 31 participantes, se juega **una ronda de sopa de 30 s** con los 30 envíos
+(15 aciertos al primer intento y 15 con un reintento previo), el **jugador 31 recibe
+`LIVE_ROOM_FULL`** y el fin de partida descarga el ranking y borra todo. Son 170 afirmaciones:
+butacas distintas (0..29), cero membresías duplicadas, cada comprobante puntuado una sola vez,
+sala/código/índice inexistentes después del borrado y 0 B guardados. Toda espera tiene
+vencimiento, así que la corrida no puede quedar colgada.
+
+```bash
+node scripts/load-live-lobby.mjs --help       # uso
+node scripts/load-live-lobby.mjs --dry-run    # plan y comando exacto; no importa el SDK
+(cd firebase/live && ../spark-proof/node_modules/.bin/firebase emulators:exec \
+  --only auth,database --project demo-jla-live-lobby \
+  "node ../../scripts/load-live-lobby.mjs")
+```
+
+Dos corridas completas (repetible: mismos conteos, tiempos con variación normal):
+
+| Medición en el emulador | Corrida 1 | Corrida 2 |
+| --- | --- | --- |
+| afirmaciones | 170/170 | 170/170 |
+| ingreso `joinRoom` p50 / p95 (30 en paralelo) | 387 / 894 ms | 368 / 750 ms |
+| presencia de los 31 | 120 ms | 99 ms |
+| ronda (inicio + 30 envíos con reintentos) | 1 384 ms | 1 401 ms |
+| corrida completa | 3 324 ms | 3 183 ms |
+| conexiones simultáneas del SDK (pico) | 32 de 100 | 32 de 100 |
+| guardado en el punto máximo | 23,9 kB de 1 GB (0,0024 %) | 24,0 kB (0,0024 %) |
+| guardado después de terminar y borrar | 0 B | 0 B |
+| descarga medida (contenido por partida) | 3 411 kB | 3 109 kB |
+| descarga con sobrecarga ×2 | 6 817 kB | 6 212 kB |
+| partidas de 1 ronda por mes con 10 GB | ~1 467 | ~1 609 |
+
+**Método.** (a) Conexiones: se cuentan las instancias de app del SDK vivas a la vez; cada una
+abre su propia conexión de Realtime Database (anfitrión + 30 jugadores + 1 pantalla = 32).
+(b) Guardado: tamaño JSON de `rooms/<sala>` + `roomCodes/<código>` + `hostRooms/<anfitrión>/<sala>`
+leídos con el bypass del dueño, en el punto máximo y después del borrado. (c) Descarga: el arnés
+de pruebas envuelve `onValue` y `get` del SDK y suma los bytes JSON de **cada valor entregado** en
+cada ruta que el cliente realmente abre (`subscribeLobby`: meta + miembros + presencia;
+`round/public`; `round/receipts` del anfitrión; comprobante y membresía propios del jugador, más
+las lecturas de una vez), con **×2 de sobrecarga conservadora** de protocolo; queda fuera TLS,
+el apretado, los reintentos de red y el costo de la descarga del propio ranking. El término
+dominante es el fan-out de miembros y presencia (≈3 MB), no la ronda (≈119 kB).
+
+**Pronóstico: 30 conectados × 10 preguntas × 30 s.** La ronda de 30 s no escribe nada por segundo
+(el reloj lo calcula el cliente, S7) y la presencia es por evento, así que se midió **una ronda
+real** con envíos inmediatos y se multiplicó ×10 (no se duerme 30 s por ronda).
+
+| Juego de 10 rondas de 30 s | Contenido | Con ×2 | Juegos/mes con 10 GB | Guardado pico |
+| --- | --- | --- | --- | --- |
+| A) una sala, 10 rondas (extrapolado) | 4,2–4,5 MB | 8,4–9,0 MB | ~1 100–1 200 | 100–101 kB (0,010 % de 1 GB) |
+| B) reglas de hoy: 1 ronda por sala ⇒ 10 salas | 31–34 MB | 62–68 MB | ~146–160 | 239–240 kB (0,024 %) si las 10 salas vivieran a la vez; borrando cada una, 24 kB |
+
+Las reglas actuales permiten **una sola ronda por sala** (el script lo comprueba: el segundo
+`startRound` se rechaza con `LIVE_PERMISSION_DENIED`), así que hoy un juego de 10 preguntas son
+diez salas (variante B); la variante A necesita una decisión de reglas/diseño en T7, no un cambio
+de esta herramienta.
+
+**Límites de esta evidencia.** Son mediciones del emulador: la latencia **no** es la de una red
+real y los bytes son de contenido, no la descarga facturada. No hay teléfonos, Wi-Fi ni hardware
+real (T6), no se abrió facturación y nada de esto autoriza publicar reglas ni encender el modo
+público. Spark (100 conexiones simultáneas, 1 GB guardado, 10 GB/mes descargados) queda lejos en
+conexiones y guardado; lo que acota una partida es la descarga, dominada por el fan-out de
+presencia y membresías al ingresar.
+
 ### Límites de esta fase (declarados, no resueltos)
 
 - **Cupos fijos, no cuotas por persona**: tres pantallas públicas y cuatro conexiones por
@@ -515,7 +583,8 @@ emulador (ingreso y ronda) viven en `tests/live-lobby-ui-browser.mjs`.
   real ni Safari/hardware.
 - Los enlaces y el QR del modo público ya son alcanzables desde un teléfono, pero **no se probó
   hardware real**: anfitrión, jugadores, proyector, reconexión y carga de 30 participantes en
-  dispositivos físicos siguen pendientes (T6), igual que los límites de Spark.
+  dispositivos físicos siguen pendientes (T6). Los límites de Spark tienen una medición local
+  acotada («Carga y cuotas Spark»), no una prueba de red real.
 - Sin despliegue: el modo público está preparado pero falla cerrado; no se leen credenciales,
   configuración privada ni logs de autenticación.
 

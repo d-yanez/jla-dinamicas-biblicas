@@ -151,7 +151,44 @@ export async function closeAllSessions() {
  * No toca el producto: ni `dispose()` del cliente, ni la persistencia de Auth, ni la
  * identidad del jugador. En el navegador el ciclo de vida real necesita su propia prueba.
  */
-export function createTestFirebaseModules(base) {
+/**
+ * Medidor de descarga para la corrida de carga (`scripts/load-live-lobby.mjs`).
+ *
+ * Cuenta los bytes que el SDK **entrega** por cada valor observado: eventos de listener
+ * (`onValue`, el nodo entero que manda Realtime Database en cada cambio) y lecturas de una
+ * sola vez (`get`). Se agrupa por etiqueta de sesión (`host`, `player`, `viewer`) y por ruta.
+ *
+ * Es una **estimación de contenido**: mide `JSON.stringify(valor)` en UTF-8, así que no
+ * incluye tramas del protocolo WebSocket, encabezados, TLS ni el apretado de JSON. La
+ * corrida de carga lo informa con un factor de sobrecarga declarado aparte.
+ */
+export function createDownloadMeter() {
+	const paths = new Map();
+	let bytes = 0;
+	let events = 0;
+	return {
+		record({ label = "sdk", kind = "listener", path = "", value = null } = {}) {
+			const size = Buffer.byteLength(JSON.stringify(value ?? null), "utf8");
+			bytes += size;
+			events += 1;
+			const key = `${label}|${kind}|${path}`;
+			const entry = paths.get(key) ?? { label, kind, path, bytes: 0, events: 0 };
+			entry.bytes += size;
+			entry.events += 1;
+			paths.set(key, entry);
+		},
+		/** Totales acumulados; la corrida resta dos fotos para separar fases. */
+		totals() {
+			return {
+				bytes,
+				events,
+				paths: [...paths.values()].map((entry) => ({ ...entry })).sort((left, right) => right.bytes - left.bytes),
+			};
+		},
+	};
+}
+
+export function createTestFirebaseModules(base, { meter = null, label = "sdk" } = {}) {
 	const authByApp = new WeakMap();
 	const appModule = {
 		...base.app,
@@ -189,15 +226,46 @@ export function createTestFirebaseModules(base) {
 			return auth;
 		},
 	};
-	return { app: appModule, auth: authModule, database: base.database };
+	// Medición opcional (sólo la corrida de carga): envuelve `ref`/`onValue`/`get` sin
+	// cambiar su contrato, así el cliente real que se mide es exactamente el de producción.
+	let databaseModule = base.database;
+	if (meter) {
+		const measuredPaths = new WeakMap();
+		databaseModule = {
+			...base.database,
+			ref: (db, path) => {
+				const reference = base.database.ref(db, path);
+				if (typeof path === "string" && path.length > 0) measuredPaths.set(reference, path);
+				return reference;
+			},
+			onValue: (reference, onValue, onError) =>
+				base.database.onValue(
+					reference,
+					(snapshot) => {
+						meter.record({ label, kind: "listener", path: measuredPaths.get(reference) ?? "", value: snapshot.val() });
+						onValue(snapshot);
+					},
+					onError,
+				),
+			get: (reference) =>
+				base.database.get(reference).then((snapshot) => {
+					meter.record({ label, kind: "get", path: measuredPaths.get(reference) ?? "", value: snapshot.val() });
+					return snapshot;
+				}),
+		};
+	}
+	return { app: appModule, auth: authModule, database: databaseModule };
 }
 
-export function loadFirebase() {
-	return createTestFirebaseModules({
-		app: require("firebase/app"),
-		auth: require("firebase/auth"),
-		database: require("firebase/database"),
-	});
+export function loadFirebase(options) {
+	return createTestFirebaseModules(
+		{
+			app: require("firebase/app"),
+			auth: require("firebase/auth"),
+			database: require("firebase/database"),
+		},
+		options,
+	);
 }
 
 let fixtureClientSequence = 0;
