@@ -19,17 +19,22 @@ import { LIVE_ERROR, LiveError, isPermissionDenied, toLiveError } from "./errors
 import { loadLiveFirebase } from "./firebase.js";
 import {
 	CODE_COLLISION_RETRIES,
+	PRESENCE_CONNECTION_IDS,
 	ROOM_STATUS,
 	SEAT_CAPACITY,
+	VIEWER_SLOTS,
+	VIEWER_SLOT_IDS,
 	banPath,
 	connectionPath,
 	memberPath,
+	presenceConnectionsPath,
 	roomCodePath,
 	roomMetaPath,
 	roomPath,
 	boardPath,
 	SERVER_TIMESTAMP,
 	seatsPath,
+	viewerPath,
 } from "./paths.js";
 import {
 	countConnectedPlayers,
@@ -382,21 +387,62 @@ export async function createLiveClient(options = {}) {
 		const now = Date.now();
 		if (found.meta?.status !== ROOM_STATUS.lobby) throw blockError("cancelled");
 		if (joinBlockReason(found.meta, now) === "expired") throw blockError("expired");
-		await guarded(
-			() => writeUpdate(buildViewerUpdate({ roomId: found.roomId, uid })),
-			LIVE_ERROR.permissionDenied,
-			"No se pudo registrar al espectador en la sala.",
-		);
-		return { roomId: found.roomId, uid, role: "viewer" };
+		// Reingreso de la misma pantalla: no vuelve a reservar cupo.
+		const existing = await readOwnViewer(found.roomId);
+		if (existing) return { roomId: found.roomId, uid, role: "viewer", slot: String(existing.slot ?? ""), reconciled: true };
+		// Cupos fijos (0..2): el servidor decide cada intento y rechaza el registro sin cupo.
+		for (const slot of VIEWER_SLOT_IDS) {
+			try {
+				await writeUpdate(buildViewerUpdate({ roomId: found.roomId, uid, slot }));
+			} catch (error) {
+				if (isPermissionDenied(error)) continue;
+				throw toLiveError(error, LIVE_ERROR.permissionDenied, "No se pudo registrar al espectador en la sala.");
+			}
+			return { roomId: found.roomId, uid, role: "viewer", slot: String(slot) };
+		}
+		const reconciled = await readOwnViewer(found.roomId);
+		if (reconciled) return { roomId: found.roomId, uid, role: "viewer", slot: String(reconciled.slot ?? ""), reconciled: true };
+		throw new LiveError(LIVE_ERROR.viewerFull, `La sala ya tiene sus ${VIEWER_SLOTS} pantallas públicas ocupadas.`);
+	}
+
+	async function readOwnViewer(roomId) {
+		const uid = requireSession();
+		try {
+			return await readPath(viewerPath(roomId, uid));
+		} catch {
+			return null;
+		}
 	}
 
 	/**
-	 * Presencia: registra el `onDisconnect` de esta conexión y recién después se marca
-	 * online. Sólo se escribe la conexión propia.
+	 * Cupo de conexión propio: el primero libre de la tabla fija o, si están los cuatro
+	 * ocupados, el más viejo (la escritura propia se permite). Así la presencia de un
+	 * participante nunca crece más allá de cuatro nodos.
+	 */
+	async function chooseConnectionId(roomId, uid) {
+		const connections =
+			(await guarded(
+				() => readPath(presenceConnectionsPath(roomId, uid)),
+				LIVE_ERROR.permissionDenied,
+				"No se pudo leer tu presencia en la sala.",
+			)) ?? {};
+		let oldest;
+		for (const [index, connectionId] of PRESENCE_CONNECTION_IDS.entries()) {
+			if (!(connectionId in connections)) return connectionId;
+			const at = Number(connections[connectionId]?.at);
+			const candidate = { connectionId, at: Number.isFinite(at) ? at : 0, index };
+			if (!oldest || candidate.at < oldest.at || (candidate.at === oldest.at && candidate.index < oldest.index)) oldest = candidate;
+		}
+		return oldest.connectionId;
+	}
+
+	/**
+	 * Presencia: elige un cupo propio, registra el `onDisconnect` de esa conexión y recién
+	 * después la marca online. Sólo se escribe la conexión propia.
 	 */
 	async function registerPresence(roomId, { connectionId } = {}) {
 		const uid = requireSession();
-		const connId = connectionId ?? createId();
+		const connId = connectionId ?? (await chooseConnectionId(roomId, uid));
 		const reference = firebase.database.ref(database, connectionPath(roomId, uid, connId));
 		const onDisconnect = firebase.database.onDisconnect(reference);
 		await guarded(() => onDisconnect.remove(), LIVE_ERROR.permissionDenied, "No se pudo preparar la desconexión.");
@@ -604,7 +650,17 @@ export async function createLiveClient(options = {}) {
 
 	async function restoreMembership(roomId) {
 		requireSession();
-		const meta = await readPath(roomMetaPath(roomId));
+		// La lectura compartida de `meta` vence con la sala: una negativa acá significa que
+		// la sala ya no admite lecturas de miembro (vencida), no que falte el permiso base.
+		let meta;
+		try {
+			meta = await readPath(roomMetaPath(roomId));
+		} catch (error) {
+			if (isPermissionDenied(error)) {
+				throw new LiveError(LIVE_ERROR.roomExpired, "La sala venció (dura 24 horas).", { cause: error });
+			}
+			throw toLiveError(error, LIVE_ERROR.unavailable, "No se pudo comprobar la sala.");
+		}
 		if (await readOwnBan(roomId)) throw new LiveError(LIVE_ERROR.banned, "El administrador te sacó de esta sala.");
 		const reason = reconnectBlockReason(meta, Date.now());
 		if (reason) throw blockError(reason);

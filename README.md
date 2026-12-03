@@ -248,7 +248,10 @@ docs/capturas/                  capturas usadas en este README
 ## Lobby multijugador local (fase en vivo, sólo emulador)
 
 El modo en vivo permite crear una sala, entrar con un código de seis dígitos (hasta 30 jugadores),
-ver presencia y usar una pantalla pública de solo lectura. El anfitrión puede bloquear el ingreso,
+ver presencia y usar una pantalla pública de solo lectura. La sala admite **tres pantallas públicas**
+y **cuatro conexiones simultáneas por participante**: son cupos fijos que las reglas del servidor
+reservan de a uno, así que abrir más pestañas no aumenta el cupo (la cuarta pantalla recibe
+«pantalla pública completa»). El anfitrión puede bloquear el ingreso,
 expulsar, cerrar e iniciar **una ronda de sopa de letras** con una palabra anunciada del tablero
 aprobado. Corre **únicamente** contra emuladores locales: no hay despliegue, conexión con Firebase
 real, rondas sucesivas ni torneo. La versión clásica sigue igual.
@@ -380,13 +383,21 @@ se carga con `import()` dinámico sólo al crear el cliente.
 
 ### Modelo de datos (todo bajo hojas exactas)
 
-`allowlist/<uid>` · `codeAttempts/<uid>` · `roomCodes/<code>` · `rooms/<roomId>/{meta,board,seats,members,viewers,presence,bans}`.
+`allowlist/<uid>` · `codeAttempts/<uid>` · `roomCodes/<code>` · `rooms/<roomId>/{meta,board,seats,members,viewerSlots,viewers,presence,bans}`.
 Las reglas (`firebase/live/database.rules.json`) son la autoridad: sin `.write` en contenedores, sin
 campos inventados, con reciprocidad entre butaca y membresía (cada una exige el valor de la otra en
-la misma escritura) y con el `createdAt`/`joinedAt` del servidor.
+la misma escritura) y entre el cupo de pantalla y el registro del espectador, y con el
+`createdAt`/`joinedAt` del servidor. La presencia ocupa cupos fijos `c0`..`c3` y el registro de
+espectador lleva su `slot`, que debe coincidir con `viewerSlots/<slot>/uid`. Las lecturas compartidas
+de miembro y espectador (sala, butacas, miembros, espectadores, presencia y ronda pública) vencen
+con la sala; la del anfitrión no, para que pueda verla y cerrarla.
 
 ### Límites de esta fase (declarados, no resueltos)
 
+- **Cupos fijos, no cuotas por persona**: tres pantallas públicas y cuatro conexiones por
+  participante son el tope de esta fase. Abrir más pestañas recicla el cupo de conexión más viejo
+  en lugar de crear uno nuevo; una cuarta pantalla pública se rechaza. El número de participantes
+  sigue acotado por las 30 butacas, y el conjunto de salas simultáneas no está acotado por reglas.
 - La expulsión banea **ese UID en esa sala**. Un UID anónimo nuevo no queda cubierto: no hay
   anti-evasión por identidad (se resolverá con el proveedor real y reglas de sesión).
 - La puerta del código es **por UID** (2 s entre intentos, 20 s de validez): reduce la adivinación,

@@ -188,9 +188,9 @@ test("sala bloqueada: jugador nuevo no entra, miembro existente sí reconecta", 
 	const own = await member.get(`rooms/${roomId}/members/${member.uid}`);
 	assert.equal(own.alias, "Dentro");
 	await member.update({
-		[`rooms/${roomId}/presence/${member.uid}/connections/reconnect-1/id`]: "reconnect-1",
-		[`rooms/${roomId}/presence/${member.uid}/connections/reconnect-1/at`]: SERVER_TIMESTAMP,
-		[`rooms/${roomId}/presence/${member.uid}/connections/reconnect-1/schema`]: "jla.live.presence.v1",
+		[`rooms/${roomId}/presence/${member.uid}/connections/c0/id`]: "c0",
+		[`rooms/${roomId}/presence/${member.uid}/connections/c0/at`]: SERVER_TIMESTAMP,
+		[`rooms/${roomId}/presence/${member.uid}/connections/c0/schema`]: "jla.live.presence.v1",
 	});
 	assert.equal((await ownerGet(`rooms/${roomId}/presence/${member.uid}`)) !== null, true);
 

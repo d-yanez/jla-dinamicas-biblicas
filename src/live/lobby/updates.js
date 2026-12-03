@@ -6,7 +6,7 @@
 
 import { validateAlias, validateAvatar, validateTitle } from "./alias.js";
 import { validateCode } from "./alias.js";
-import { isConnectionId, isRoomId, isSeat, isUid } from "./paths.js";
+import { isConnectionId, isRoomId, isSeat, isUid, isViewerSlot } from "./paths.js";
 import {
 	BAN_FIELDS,
 	BOARD_FIELDS,
@@ -21,6 +21,7 @@ import {
 	SEAT_FIELDS,
 	SERVER_TIMESTAMP,
 	VIEWER_FIELDS,
+	VIEWER_SLOTS,
 	banPath,
 	boardPath,
 	codeAttemptPath,
@@ -31,6 +32,7 @@ import {
 	roomMetaPath,
 	seatPath,
 	viewerPath,
+	viewerSlotPath,
 } from "./paths.js";
 
 function requireRoomId(roomId) {
@@ -128,12 +130,19 @@ export function buildJoinUpdate({ roomId, uid, seat, alias, avatar }) {
 	return update;
 }
 
-/** Espectador de sólo lectura: no ocupa butaca y no se mezcla con la membresía de juego. */
-export function buildViewerUpdate({ roomId, uid }) {
+/**
+ * Espectador de sólo lectura: no ocupa butaca y no se mezcla con la membresía de juego.
+ * El cupo (`viewerSlots/<slot>/uid`) y el registro (`viewers/<uid>`, con el mismo `slot`)
+ * van en la misma escritura: el servidor no acepta ninguna mitad sola, y así el número de
+ * pantallas públicas queda acotado por la tabla fija de cupos.
+ */
+export function buildViewerUpdate({ roomId, uid, slot }) {
 	requireRoomId(roomId);
 	requireUid(uid);
-	const record = { uid, since: SERVER_TIMESTAMP, schema: LIVE_SCHEMA.viewer, role: "viewer" };
-	const update = {};
+	if (!isViewerSlot(slot)) throw new TypeError(`El cupo de pantalla pública debe estar entre 0 y ${VIEWER_SLOTS - 1}.`);
+	const slotId = String(slot);
+	const record = { uid, slot: slotId, since: SERVER_TIMESTAMP, schema: LIVE_SCHEMA.viewer, role: "viewer" };
+	const update = { [`${viewerSlotPath(roomId, slotId)}/uid`]: uid };
 	for (const field of VIEWER_FIELDS) update[viewerPath(roomId, uid, field)] = record[field];
 	return update;
 }
