@@ -9,5 +9,11 @@
     "validate:seed": "node scripts/validate-seed.mjs",
     "check:deployed": "node scripts/check-deployed.mjs",
     "bump": "node scripts/bump-version.mjs"
+  },
+  "devDependencies": {
+    "esbuild": "0.25.12",
+    "firebase": "12.19.0",
+    "jsqr": "1.4.0",
+    "qrcode": "1.5.4"
   }
 }

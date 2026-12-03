@@ -1,0 +1,24 @@
+{
+  "generatedBy": "scripts/build-live-sdk.mjs",
+  "generatorVersion": 1,
+  "note": "Artefactos locales del lobby en vivo. La app clásica no los usa ni los necesita.",
+  "bundles": {
+    "jla-live-firebase.js": {
+      "label": "firebase-app-auth-database",
+      "dependencies": {
+        "firebase": "12.19.0"
+      },
+      "bytes": 308595,
+      "sha256": "b4848fd2aa0828cefac35d672d5107b3f2e1b8411408f938e754cc89b718f62b"
+    },
+    "jla-live-qr.js": {
+      "label": "qr-encode-decode",
+      "dependencies": {
+        "qrcode": "1.5.4",
+        "jsqr": "1.4.0"
+      },
+      "bytes": 155680,
+      "sha256": "fb4607311680974e06756531baa9d7fb139a9ddf1b0adff299652a2ecb317506"
+    }
+  }
+}
