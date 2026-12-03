@@ -83,3 +83,33 @@ test("shouldLockOnNavigation cierra la sesión solo al salir de administración"
 	assert.equal(shouldLockOnNavigation(home, admin), false);
 	assert.equal(shouldLockOnNavigation(game, game), false);
 });
+
+test("Live separa anfitrión, participante y proyector con modo explícito", () => {
+	assert.deepEqual(parseRoute("#/juego/sopa/admin?modo=emulador"), { name: "liveAdmin", params: { code: "", mode: "emulator" } });
+	assert.deepEqual(parseRoute("#/juego/sopa/admin?modo=emulador&sala=123456"), { name: "liveAdmin", params: { code: "123456", mode: "emulator" } });
+	assert.deepEqual(parseRoute("#/juego/sopa/sala/123456?modo=emulador"), { name: "livePlayer", params: { code: "123456", mode: "emulator" } });
+	assert.deepEqual(parseRoute("#/juego/sopa/sala?modo=emulador"), { name: "livePlayer", params: { code: "", mode: "emulator" } });
+	assert.deepEqual(parseRoute("#/juego/sopa/pantalla/123456?modo=emulador"), { name: "liveProjector", params: { code: "123456", mode: "emulator" } });
+	assert.equal(parseRoute("#/juego/sopa/pantalla/no-es-codigo?modo=emulador").name, "notFound");
+	assert.equal(parseRoute("#/juego/sopa/sala/123456/extra?modo=emulador").name, "notFound");
+});
+
+test("Live no activa el modo implícitamente ni hereda el PIN clásico", () => {
+	const live = parseRoute("#/juego/sopa/admin");
+	assert.equal(live.params.mode, "disabled");
+	assert.equal(isAdminRoute(live), false);
+	assert.equal(shouldLockOnNavigation({ name: "admin", params: {} }, live), true);
+	assert.deepEqual(parseRoute("#/juego/sopa?modo=emulador"), { name: "game", params: { game: "sopa" } });
+	assert.deepEqual(parseRoute("#/admin/config?modo=emulador"), { name: "admin", params: { section: "config" } });
+	assert.deepEqual(parseRoute("#/juego/sopa/multijugador?modo=emulador"), { name: "sopaMultiplayer", params: {} });
+});
+
+test("Live serializa códigos y modo sin alterar las rutas anteriores", () => {
+	for (const name of ["liveAdmin", "livePlayer", "liveProjector"]) {
+		const route = { name, params: { code: "123456", mode: "emulator" } };
+		assert.deepEqual(parseRoute(toHash(route)), route);
+	}
+	const disabled = { name: "livePlayer", params: { code: "123456", mode: "disabled" } };
+	assert.deepEqual(parseRoute(toHash(disabled)), disabled);
+	assert.equal(toHash({ name: "livePlayer", params: { code: "<bad>", mode: "emulator" } }), "#/");
+});
