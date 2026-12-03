@@ -8,21 +8,30 @@
         ".write": false
       }
     },
+    "hostRooms": {
+      "$hostUid": {
+        ".read": "auth != null && auth.uid === $hostUid",
+        "$roomId": {
+          ".write": "auth != null && auth.token.firebase.sign_in_provider === 'google.com' && root.child('allowlist').child(auth.uid).val() === true && $hostUid === auth.uid && ((!newData.exists()) || (newData.val() === true && !data.exists() && !root.child('rooms').child($roomId).exists() && newData.parent().parent().parent().child('rooms').child($roomId).child('meta').child('hostUid').val() === auth.uid && newData.parent().parent().parent().child('rooms').child($roomId).child('meta').child('roomId').val() === $roomId))"
+        }
+      }
+    },
     "codeAttempts": {
       "$uid": {
         ".read": "auth != null && auth.uid === $uid",
-        ".write": "auth != null && auth.uid === $uid && newData.exists() && newData.isNumber() && newData.val() === now && (!data.exists() || (data.isNumber() && now - data.val() >= 2000))"
+        ".write": "auth != null && auth.uid === $uid && ((newData.exists() && newData.isNumber() && newData.val() === now && (!data.exists() || (data.isNumber() && now - data.val() >= 2000))) || (!newData.exists() && data.isNumber() && now - data.val() > 20000 && !newData.parent().parent().child('codeClaims').child($uid).exists()))"
       }
     },
     "codeClaims": {
       "$uid": {
         ".read": "auth != null && auth.uid === $uid",
-        ".write": "auth != null && auth.uid === $uid && newData.isString() && newData.val().matches(/^[0-9]{6}$/) && newData.parent().parent().child('codeAttempts').child($uid).val() === now"
+        ".write": "auth != null && auth.uid === $uid && ((newData.isString() && newData.val().matches(/^[0-9]{6}$/) && newData.parent().parent().child('codeAttempts').child($uid).val() === now) || (!newData.exists() && root.child('codeAttempts').child($uid).isNumber() && now - root.child('codeAttempts').child($uid).val() > 20000 && !newData.parent().parent().child('codeAttempts').child($uid).exists()))"
       }
     },
     "roomCodes": {
       "$code": {
         ".read": "auth != null && root.child('codeAttempts').child(auth.uid).isNumber() && root.child('codeAttempts').child(auth.uid).val() <= now && now - root.child('codeAttempts').child(auth.uid).val() <= 20000 && root.child('codeClaims').child(auth.uid).val() === $code && root.child('roomCodes').child($code).child('createdAt').isNumber() && now < root.child('roomCodes').child($code).child('createdAt').val() + 86400000 && root.child('rooms').child(root.child('roomCodes').child($code).child('roomId').val()).child('meta').child('createdAt').isNumber() && now < root.child('rooms').child(root.child('roomCodes').child($code).child('roomId').val()).child('meta').child('createdAt').val() + root.child('rooms').child(root.child('roomCodes').child($code).child('roomId').val()).child('meta').child('ttlMs').val()",
+        ".write": "auth != null && auth.token.firebase.sign_in_provider === 'google.com' && root.child('allowlist').child(auth.uid).val() === true && !newData.exists() && (!data.exists() || data.child('hostUid').val() === auth.uid)",
         "schema": {
           ".write": "auth != null && auth.token.firebase.sign_in_provider === 'google.com' && root.child('allowlist').child(auth.uid).val() === true && newData.exists() && !data.exists() && !root.child('roomCodes').child($code).exists() && newData.parent().hasChildren(['schema','code','roomId','hostUid','createdAt','ttlMs']) && newData.parent().child('code').val().matches(/^[0-9]{6}$/) && newData.val() === 'jla.live.code.v1'"
         },
@@ -45,6 +54,7 @@
     },
     "rooms": {
       "$roomId": {
+        ".write": "auth != null && auth.token.firebase.sign_in_provider === 'google.com' && root.child('allowlist').child(auth.uid).val() === true && data.child('meta').child('hostUid').val() === auth.uid && !newData.exists()",
         "meta": {
           ".read": "auth != null && (root.child('rooms').child($roomId).child('meta').child('hostUid').val() === auth.uid || ((root.child('rooms').child($roomId).child('members').child(auth.uid).exists() || root.child('rooms').child($roomId).child('viewers').child(auth.uid).exists()) && now < root.child('rooms').child($roomId).child('meta').child('createdAt').val() + 86400000)) || (auth != null && root.child('codeAttempts').child(auth.uid).isNumber() && root.child('codeAttempts').child(auth.uid).val() <= now && now - root.child('codeAttempts').child(auth.uid).val() <= 20000 && root.child('codeClaims').child(auth.uid).isString() && root.child('roomCodes').child(root.child('codeClaims').child(auth.uid).val()).child('roomId').val() === $roomId)",
           ".write": false,
@@ -161,7 +171,7 @@
           ".read": "auth != null && (root.child('rooms').child($roomId).child('meta').child('hostUid').val() === auth.uid || ((root.child('rooms').child($roomId).child('members').child(auth.uid).exists() || root.child('rooms').child($roomId).child('viewers').child(auth.uid).exists()) && now < root.child('rooms').child($roomId).child('meta').child('createdAt').val() + 86400000))",
           ".write": false,
           "$uid": {
-            ".write": false,
+            ".write": "auth != null && auth.token.firebase.sign_in_provider === 'google.com' && root.child('allowlist').child(auth.uid).val() === true && root.child('rooms').child($roomId).child('meta').child('hostUid').val() === auth.uid && !newData.exists() && data.child('slot').isString() && !newData.parent().parent().parent().parent().child('viewerSlots').child(data.child('slot').val()).exists()",
             "uid": {
               ".write": "auth != null && root.child('codeAttempts').child(auth.uid).isNumber() && root.child('codeAttempts').child(auth.uid).val() <= now && now - root.child('codeAttempts').child(auth.uid).val() <= 20000 && root.child('codeClaims').child(auth.uid).isString() && root.child('roomCodes').child(root.child('codeClaims').child(auth.uid).val()).child('roomId').val() === $roomId && newData.exists() && $uid === auth.uid && !root.child('rooms').child($roomId).child('viewers').child($uid).exists() && !root.child('rooms').child($roomId).child('bans').child(auth.uid).exists() && root.child('rooms').child($roomId).child('meta').child('status').val() === 'LOBBY' && root.child('rooms').child($roomId).child('meta').child('locked').val() === false && now < root.child('rooms').child($roomId).child('meta').child('createdAt').val() + 86400000 && newData.parent().hasChildren(['uid','since','schema','role','slot']) && newData.val() === $uid && newData.val().matches(/^[A-Za-z0-9_-]{1,128}$/)"
             },
@@ -183,15 +193,15 @@
           ".read": "auth != null && (root.child('rooms').child($roomId).child('meta').child('hostUid').val() === auth.uid || ((root.child('rooms').child($roomId).child('members').child(auth.uid).exists() || root.child('rooms').child($roomId).child('viewers').child(auth.uid).exists()) && now < root.child('rooms').child($roomId).child('meta').child('createdAt').val() + 86400000))",
           ".write": false,
           "0": {
-            ".write": false,
+            ".write": "auth != null && auth.token.firebase.sign_in_provider === 'google.com' && root.child('allowlist').child(auth.uid).val() === true && root.child('rooms').child($roomId).child('meta').child('hostUid').val() === auth.uid && !newData.exists() && data.child('uid').isString() && !newData.parent().parent().parent().parent().child('viewers').child(data.child('uid').val()).exists()",
             "uid": { ".write": "auth != null && root.child('codeAttempts').child(auth.uid).isNumber() && root.child('codeAttempts').child(auth.uid).val() <= now && now - root.child('codeAttempts').child(auth.uid).val() <= 20000 && root.child('codeClaims').child(auth.uid).isString() && root.child('roomCodes').child(root.child('codeClaims').child(auth.uid).val()).child('roomId').val() === $roomId && newData.exists() && !data.parent().exists() && newData.val() === auth.uid && !root.child('rooms').child($roomId).child('bans').child(auth.uid).exists() && root.child('rooms').child($roomId).child('meta').child('status').val() === 'LOBBY' && root.child('rooms').child($roomId).child('meta').child('locked').val() === false && now < root.child('rooms').child($roomId).child('meta').child('createdAt').val() + 86400000 && newData.parent().parent().parent().child('viewers').child(auth.uid).child('uid').val() === auth.uid && newData.parent().parent().parent().child('viewers').child(auth.uid).child('role').val() === 'viewer' && newData.parent().parent().parent().child('viewers').child(auth.uid).child('slot').val() === '0' && newData.parent().parent().parent().child('viewers').child(auth.uid).child('since').val() === now" }
           },
           "1": {
-            ".write": false,
+            ".write": "auth != null && auth.token.firebase.sign_in_provider === 'google.com' && root.child('allowlist').child(auth.uid).val() === true && root.child('rooms').child($roomId).child('meta').child('hostUid').val() === auth.uid && !newData.exists() && data.child('uid').isString() && !newData.parent().parent().parent().parent().child('viewers').child(data.child('uid').val()).exists()",
             "uid": { ".write": "auth != null && root.child('codeAttempts').child(auth.uid).isNumber() && root.child('codeAttempts').child(auth.uid).val() <= now && now - root.child('codeAttempts').child(auth.uid).val() <= 20000 && root.child('codeClaims').child(auth.uid).isString() && root.child('roomCodes').child(root.child('codeClaims').child(auth.uid).val()).child('roomId').val() === $roomId && newData.exists() && !data.parent().exists() && newData.val() === auth.uid && !root.child('rooms').child($roomId).child('bans').child(auth.uid).exists() && root.child('rooms').child($roomId).child('meta').child('status').val() === 'LOBBY' && root.child('rooms').child($roomId).child('meta').child('locked').val() === false && now < root.child('rooms').child($roomId).child('meta').child('createdAt').val() + 86400000 && newData.parent().parent().parent().child('viewers').child(auth.uid).child('uid').val() === auth.uid && newData.parent().parent().parent().child('viewers').child(auth.uid).child('role').val() === 'viewer' && newData.parent().parent().parent().child('viewers').child(auth.uid).child('slot').val() === '1' && newData.parent().parent().parent().child('viewers').child(auth.uid).child('since').val() === now" }
           },
           "2": {
-            ".write": false,
+            ".write": "auth != null && auth.token.firebase.sign_in_provider === 'google.com' && root.child('allowlist').child(auth.uid).val() === true && root.child('rooms').child($roomId).child('meta').child('hostUid').val() === auth.uid && !newData.exists() && data.child('uid').isString() && !newData.parent().parent().parent().parent().child('viewers').child(data.child('uid').val()).exists()",
             "uid": { ".write": "auth != null && root.child('codeAttempts').child(auth.uid).isNumber() && root.child('codeAttempts').child(auth.uid).val() <= now && now - root.child('codeAttempts').child(auth.uid).val() <= 20000 && root.child('codeClaims').child(auth.uid).isString() && root.child('roomCodes').child(root.child('codeClaims').child(auth.uid).val()).child('roomId').val() === $roomId && newData.exists() && !data.parent().exists() && newData.val() === auth.uid && !root.child('rooms').child($roomId).child('bans').child(auth.uid).exists() && root.child('rooms').child($roomId).child('meta').child('status').val() === 'LOBBY' && root.child('rooms').child($roomId).child('meta').child('locked').val() === false && now < root.child('rooms').child($roomId).child('meta').child('createdAt').val() + 86400000 && newData.parent().parent().parent().child('viewers').child(auth.uid).child('uid').val() === auth.uid && newData.parent().parent().parent().child('viewers').child(auth.uid).child('role').val() === 'viewer' && newData.parent().parent().parent().child('viewers').child(auth.uid).child('slot').val() === '2' && newData.parent().parent().parent().child('viewers').child(auth.uid).child('since').val() === now" }
           }
         },

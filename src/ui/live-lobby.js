@@ -9,6 +9,20 @@ const AVATARS = {
 	olive: ["🫒", "Olivo"], anchor: ["⚓", "Ancla"], light: ["💡", "Luz"], heart: ["❤️", "Corazón"],
 };
 
+function saveCsv(filename, text) {
+	const blob = new Blob([text], { type: "text/csv;charset=utf-8" });
+	const url = URL.createObjectURL(blob);
+	const link = document.createElement("a");
+	link.href = url;
+	link.download = filename;
+	link.rel = "noopener";
+	link.style.display = "none";
+	document.body.append(link);
+	link.click();
+	link.remove();
+	setTimeout(() => URL.revokeObjectURL(url), 5_000);
+}
+
 export function createLobbyView({ role, code = "", actions }) {
 	const admin = role === "admin";
 	const projector = role === "viewer";
@@ -66,8 +80,10 @@ export function createLobbyView({ role, code = "", actions }) {
 	const round = createRoundView({ role, onStart: actions.startRound, onSelect: actions.selectAnswer });
 	room.append(round.root);
 	const lock = admin ? el("button", { class: "btn btn--ghost", type: "button", "data-action": "lock", onclick: () => actions.lock() }, "Bloquear ingreso") : null;
-	const close = admin ? el("button", { class: "btn btn--ghost", type: "button", "data-action": "close", onclick: () => actions.close() }, "Cerrar sala") : null;
-	if (admin) people.append(el("div", { class: "form-actions" }, lock, close));
+	// S12: primero se descarga el ranking y recién después se borra la partida (dos pasos).
+	const end = admin ? el("button", { class: "btn btn--ghost", type: "button", "data-action": "end", onclick: () => actions.end() }, "Terminar y borrar la partida") : null;
+	const release = admin ? el("button", { class: "btn btn--ghost", type: "button", "data-action": "release", onclick: () => actions.release() }, "Liberar pantallas públicas") : null;
+	if (admin) people.append(el("div", { class: "form-actions" }, lock, release, end));
 	root.append(room, el("a", { class: "btn btn--ghost", href: "#/" }, "Volver al inicio"));
 
 	function setBusy(value) {
@@ -82,6 +98,8 @@ export function createLobbyView({ role, code = "", actions }) {
 	}
 	return {
 		root, say, setBusy,
+		/** Descarga local del ranking: Blob + object URL, sin red ni servicios. */
+		downloadRanking(filename, text) { saveCsv(filename, text); },
 		roundWords: (words) => round.words(words),
 		drawRound: (value) => {
 			round.draw(value);
@@ -124,7 +142,9 @@ export function createLobbyView({ role, code = "", actions }) {
 			if (lock) {
 				if (roundStarted) lock.textContent = "Ingreso cerrado durante la ronda";
 				else lock.textContent = snapshot.locked ? "Permitir ingreso" : "Bloquear ingreso";
-				lock.dataset.ineligible = String(closed || roundStarted); close.dataset.ineligible = String(closed);
+				lock.dataset.ineligible = String(closed || roundStarted);
+				if (end) end.dataset.ineligible = String(closed);
+				if (release) release.dataset.ineligible = String(closed);
 			}
 			const connected = new Set(snapshot.connectedUids ?? []);
 			roster.replaceChildren(...(snapshot.roster ?? []).map((person) => {

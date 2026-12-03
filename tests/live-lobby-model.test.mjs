@@ -556,8 +556,13 @@ test("las reglas siguen siendo de hoja exacta y el código exige sala viva", asy
 	assert.match(codeRead, /ttlMs/u, "la lectura del código vence con el TTL del servidor");
 
 	const room = rules.rooms["$roomId"];
-	assert.equal(room[".read"], undefined);
-	assert.equal(room[".write"], undefined);
+	// La sala sólo se puede borrar entera y sólo por su anfitrión dueño (T2b/S12).
+	const roomDelete = room[".write"];
+	assert.match(roomDelete, /!newData\.exists\(\)/u, "la sala no se escribe: sólo se borra entera");
+	assert.match(roomDelete, /meta'\)\.child\('hostUid'\)\.val\(\) === auth\.uid/u, "sólo el anfitrión dueño borra");
+	assert.match(roomDelete, /allowlist/u, "el borrado exige la lista de anfitriones");
+	assert.match(roomDelete, /sign_in_provider/u, "el borrado exige la sesión Google");
+	assert.equal(/newData\.(isString|isNumber)|newData\.val\(\)/u.test(roomDelete), false, "la regla no admite escribir datos nuevos");
 	for (const container of ["meta", "board", "seats", "members", "viewers", "viewerSlots", "presence", "bans"]) {
 		assert.equal(room[container][".write"], false, `${container} no se escribe como contenedor completo`);
 	}
@@ -607,10 +612,15 @@ test("las reglas siguen siendo de hoja exacta y el código exige sala viva", asy
 	assert.match(room.viewers["$uid"].slot[".write"], /viewerSlots/u, "el registro exige el cupo reservado");
 	for (const slot of ["0", "1", "2"]) {
 		const cupo = room.viewerSlots[slot];
-		assert.equal(cupo[".write"], false, `el cupo ${slot} no se escribe como contenedor`);
+		assert.match(cupo[".write"], /!newData\.exists\(\)/u, `el cupo ${slot} sólo se libera, no se escribe`);
+		assert.match(cupo[".write"], /hostUid'\)\.val\(\) === auth\.uid/u, `el cupo ${slot} sólo lo libera el anfitrión`);
+		assert.match(cupo[".write"], /viewers/u, `el cupo ${slot} exige el registro recíproco al liberarse`);
 		assert.match(cupo.uid[".write"], /viewers/u, `el cupo ${slot} exige el registro recíproco`);
 		assert.match(cupo.uid[".write"], /!data\.parent\(\)\.exists\(\)/u, `el cupo ${slot} no se pisa`);
 	}
+	assert.match(room.viewers["$uid"][".write"], /!newData\.exists\(\)/u, "el registro del espectador sólo se libera");
+	assert.match(room.viewers["$uid"][".write"], /viewerSlots/u, "el registro exige liberar su cupo en la misma escritura");
+	assert.match(room.viewers["$uid"][".write"], /hostUid'\)\.val\(\) === auth\.uid/u, "sólo el anfitrión libera el registro");
 	assert.equal(room.viewerSlots["3"], undefined, "no existe un cuarto cupo de pantalla");
 	assert.equal("$slot" in room.viewerSlots, false, "los cupos de pantalla son exactos, no un comodín");
 
@@ -689,4 +699,159 @@ test("el lector QR usa el export real del bundle local y devuelve null sin códi
 	const { readQrFromImageData } = await import("../src/live/lobby/qr.js");
 	const data = new Uint8ClampedArray(40 * 40 * 4).fill(255);
 	assert.equal(await readQrFromImageData({ width: 40, height: 40, data }), null);
+});
+
+// --- T2b: fin de partida, ranking descargable y borrado (S12) ----------------------
+
+test("el ranking descargable es un CSV con BOM, acentos intactos, orden y empates", async () => {
+	const { buildRankingCsv, RANKING_CSV_COLUMNS } = await import("../src/live/lobby/ranking.js");
+	assert.deepEqual([...RANKING_CSV_COLUMNS], ["posicion", "alias", "puntaje"]);
+
+	const csv = buildRankingCsv([
+		{ alias: "José Pérez", score: 20 },
+		{ alias: "Ana", score: 30 },
+		{ alias: "Caro", score: 20 },
+		{ alias: "Beto", score: 0 },
+	]);
+
+	assert.equal(csv.startsWith("\uFEFF"), true, "empieza con BOM para que Excel lea UTF-8");
+	assert.equal(
+		csv,
+		[
+			"posicion,alias,puntaje",
+			"1,Ana,30",
+			"2,Caro,20",
+			"2,José Pérez,20",
+			"4,Beto,0",
+		].join("\r\n").replace(/^/u, "\uFEFF"),
+	);
+	assert.equal(csv.includes("José Pérez"), true, "los acentos viajan tal cual, sin escapes");
+	assert.equal(csv.includes("=" ), false, "un ranking normal no agrega caracteres raros");
+});
+
+test("el ranking neutraliza fórmulas, tabulaciones y comillas en los alias", async () => {
+	const { buildRankingCsv } = await import("../src/live/lobby/ranking.js");
+	const csv = buildRankingCsv([
+		{ alias: "=1+1", score: 5 },
+		{ alias: "+SUMA(A1)", score: 4 },
+		{ alias: "-2+3", score: 3 },
+		{ alias: "@hola", score: 2 },
+		{ alias: "\tAna", score: 1 },
+		{ alias: "Ana, \"la jefa\"", score: 0 },
+	]);
+
+	const rows = csv.slice(1).split("\r\n");
+	assert.deepEqual(rows, [
+		"posicion,alias,puntaje",
+		"1,'=1+1,5",
+		"2,'+SUMA(A1),4",
+		"3,'-2+3,3",
+		"4,'@hola,2",
+		"5,'\tAna,1",
+		"6,\"Ana, \"\"la jefa\"\"\",0",
+	]);
+});
+
+test("el ranking vacío y los puntajes inválidos no rompen el CSV", async () => {
+	const { buildRankingCsv } = await import("../src/live/lobby/ranking.js");
+	assert.equal(buildRankingCsv([]), "\uFEFFposicion,alias,puntaje");
+	assert.equal(buildRankingCsv(), "\uFEFFposicion,alias,puntaje");
+	const csv = buildRankingCsv([
+		{ alias: "Ana", score: Number.NaN },
+		{ alias: "Beto", score: -5 },
+		{ alias: "Caro", score: 12.7 },
+	]);
+	assert.deepEqual(csv.slice(1).split("\r\n"), [
+		"posicion,alias,puntaje",
+		"1,Caro,12",
+		"2,Ana,0",
+		"2,Beto,0",
+	]);
+});
+
+test("terminar la partida es una escritura de rutas exactas: sala, código e índice", async () => {
+	const { buildRoomDeleteUpdate } = await import("../src/live/lobby/updates.js");
+	assert.deepEqual(buildRoomDeleteUpdate({ hostUid: "host-uid", roomId: "room-0001", code: "000042" }), {
+		"rooms/room-0001": null,
+		"roomCodes/000042": null,
+		"hostRooms/host-uid/room-0001": null,
+	});
+	assert.throws(() => buildRoomDeleteUpdate({ hostUid: "host-uid", roomId: "a/b", code: "000042" }), TypeError);
+	assert.throws(() => buildRoomDeleteUpdate({ hostUid: "host-uid", roomId: "room-0001", code: "42" }), TypeError);
+});
+
+test("liberar un cupo público y descartar un intento vencido son escrituras exactas", async () => {
+	const { buildReleaseViewerUpdate, buildStaleCodeAttemptDeleteUpdate, buildHostRoomIndexUpdate } = await import(
+		"../src/live/lobby/updates.js"
+	);
+	assert.deepEqual(buildReleaseViewerUpdate({ roomId: "room-0001", uid: "uid-viewer", slot: 1 }), {
+		"rooms/room-0001/viewers/uid-viewer": null,
+		"rooms/room-0001/viewerSlots/1": null,
+	});
+	assert.throws(() => buildReleaseViewerUpdate({ roomId: "room-0001", uid: "uid-viewer", slot: 3 }), TypeError);
+	assert.deepEqual(buildStaleCodeAttemptDeleteUpdate({ uid: "uid-player" }), {
+		"codeAttempts/uid-player": null,
+		"codeClaims/uid-player": null,
+	});
+	assert.deepEqual(buildHostRoomIndexUpdate({ hostUid: "host-uid", roomId: "room-0001", present: true }), {
+		"hostRooms/host-uid/room-0001": true,
+	});
+	assert.deepEqual(buildHostRoomIndexUpdate({ hostUid: "host-uid", roomId: "room-0001", present: false }), {
+		"hostRooms/host-uid/room-0001": null,
+	});
+});
+
+test("crear la sala escribe su índice de anfitrión, no un contenedor", async () => {
+	const { buildRoomCreateUpdate } = await import("../src/live/lobby/updates.js");
+	const prepared = prepareBoardArtifact(approvedSetup());
+	assert.equal(prepared.ok, true);
+	const update = buildRoomCreateUpdate({
+		roomId: "room-0001",
+		code: "000042",
+		title: "Sala de prueba",
+		hostUid: "host-uid",
+		board: prepared.board,
+	});
+	assert.equal(update["hostRooms/host-uid/room-0001"], true, "la sala y su índice viajan juntos");
+	const paths = Object.keys(update);
+	assert.equal(
+		paths.some((path) => paths.some((other) => other !== path && other.startsWith(`${path}/`))),
+		false,
+		"ninguna ruta del alta es contenedora de otra",
+	);
+});
+
+test("los borrados del fin de partida son exclusivos del anfitrión y recíprocos", async () => {
+	const { readFileSync } = await import("node:fs");
+	const rules = JSON.parse(readFileSync(new URL("../firebase/live/database.rules.json", import.meta.url), "utf8")).rules;
+
+	// Índice del anfitrión: lectura y escritura sólo del dueño; alta sólo con una sala nueva.
+	const hostRooms = rules.hostRooms["$hostUid"];
+	assert.equal(hostRooms[".read"].includes("auth.uid === $hostUid"), true, "el índice propio es la única lectura");
+	const indexWrite = hostRooms["$roomId"][".write"];
+	assert.match(indexWrite, /!newData\.exists\(\)/u, "el índice propio se puede borrar");
+	assert.match(indexWrite, /newData\.val\(\) === true/u, "el alta sólo vale `true`");
+	assert.match(indexWrite, /!data\.exists\(\)/u, "el índice no se pisa");
+	assert.match(indexWrite, /!root\.child\('rooms'\)\.child\(\$roomId\)\.exists\(\)/u, "el alta exige una sala nueva");
+	assert.match(indexWrite, /newData\.parent\(\)\.parent\(\)\.parent\(\)\.child\('rooms'\)/u, "el alta mira la escritura fusionada");
+	assert.match(indexWrite, /\$hostUid === auth\.uid/u, "nadie indexa salas ajenas");
+
+	// Código: sólo su anfitrión lo borra, y nunca se reescribe.
+	const codeDelete = rules.roomCodes["$code"][".write"];
+	assert.match(codeDelete, /!newData\.exists\(\)/u, "el código sólo se borra");
+	assert.match(codeDelete, /hostUid'\)\.val\(\) === auth\.uid/u, "el código lo borra su anfitrión");
+	assert.ok(rules.roomCodes["$code"].schema[".write"].includes("newData.exists()"), "el alta del código sigue intacta");
+
+	// Intento y código reclamado: se borran vencidos y juntos, nunca frescos.
+	const attemptWrite = rules.codeAttempts["$uid"][".write"];
+	assert.match(attemptWrite, /!newData\.exists\(\)/u, "el intento vencido se puede borrar");
+	assert.match(attemptWrite, /now - data\.val\(\) > 20000/u, "sólo pasado el vencimiento de 20 s");
+	assert.match(attemptWrite, /codeClaims/u, "el borrado exige el código reclamado en la misma escritura");
+	assert.match(attemptWrite, /newData\.val\(\) === now/u, "el alta del intento sigue exigiendo el reloj del servidor");
+	assert.match(attemptWrite, />= 2000/u, "el enfriamiento de 2 s sigue en la regla");
+	const claimWrite = rules.codeClaims["$uid"][".write"];
+	assert.match(claimWrite, /!newData\.exists\(\)/u, "el código reclamado vencido se puede borrar");
+	assert.match(claimWrite, /now - root\.child\('codeAttempts'\)\.child\(\$uid\)\.val\(\) > 20000/u, "sólo con el intento vencido");
+	assert.match(claimWrite, /codeAttempts/u, "exige el intento en la misma escritura");
+	assert.equal(rules.codeClaims["$uid"][".read"].includes("auth.uid === $uid"), true, "la lectura del código reclamado no cambia");
 });

@@ -41,6 +41,12 @@ export const CODE_ATTEMPT_COOLDOWN_MS = 2_000;
 /** How long one accepted code attempt stays usable for a lookup. */
 export const CODE_ATTEMPT_VALID_MS = 20_000;
 
+/**
+ * How many of the host's own indexed rooms one safety-net sweep inspects before creating a
+ * room. Spark has no scheduled cleanup, so the sweep is bounded per creation instead.
+ */
+export const HOST_ROOM_SWEEP_LIMIT = 10;
+
 /** Bounded retries when another player takes the seat we tried. */
 export const JOIN_ATTEMPTS = 12;
 
@@ -204,6 +210,19 @@ export function codeClaimPath(uid) {
 
 export function allowlistPath(uid) {
 	return `allowlist/${required(uid, UID_PATTERN, "el administrador")}`;
+}
+
+/**
+ * Índice propio del anfitrión: `hostRooms/<uid>/<roomId> = true`. Sólo lo escribe la sala nueva
+ * que lo crea junto con ella y sólo lo borra su anfitrión. Es lo que permite el barrido de
+ * salas vencidas sin listar la base ni leer datos ajenos.
+ */
+export function hostRoomsPath(hostUid) {
+	return `hostRooms/${required(hostUid, UID_PATTERN, "el anfitrión")}`;
+}
+
+export function hostRoomPath(hostUid, roomId) {
+	return `${hostRoomsPath(hostUid)}/${required(roomId, ROOM_ID_PATTERN, "la sala")}`;
 }
 
 /** Field lists are shared by the payload builders and the tests. */

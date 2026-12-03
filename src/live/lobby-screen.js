@@ -3,7 +3,7 @@ import { createLobbyView } from "../ui/live-lobby.js";
 import { toHash } from "../core/router.js";
 import {
 	createLiveClient, createJoinQrDataUrl, joinUrlFor, projectorUrlFor,
-	prepareBoardArtifact, resolveLiveConfig, isRoomId, LIVE_ERROR, LIVE_DEMO_PROJECT_ID,
+	prepareBoardArtifact, resolveLiveConfig, isRoomId, buildRankingCsv, LIVE_ERROR, LIVE_DEMO_PROJECT_ID,
 } from "./lobby/index.js";
 
 export function renderLobbyScreen({ role, params, setup }) {
@@ -45,8 +45,32 @@ export function renderLobbyScreen({ role, params, setup }) {
 			if (calculated.ok) view.roundResult(result.alreadyCredited ? "Respuesta ya registrada:" : "¡Correcto!", calculated.score);
 		}),
 		lock: () => run(async () => { await client.setLocked(room.roomId, !snapshot?.locked); view.say("Se actualizó el ingreso a la sala."); }),
+		release: () => run(async () => {
+			const { released } = await client.releaseViewers(room.roomId);
+			view.say(released === 0
+				? "No había pantallas públicas ocupadas."
+				: `Se liberaron ${released} pantalla(s) pública(s). Recargá esa pantalla para volver a entrar.`);
+		}),
+		// S12: el ranking se descarga al equipo y sólo después, con confirmación explícita, se
+		// borra la partida entera (sala, código e índice) en una sola escritura.
+		end: () => run(async (alive) => {
+			if (!room) return;
+			const filename = `jla-live-ranking-${room.code}.csv`;
+			view.downloadRanking(filename, buildRankingCsv(rankingEntries()));
+			const confirmed = globalThis.confirm?.(
+				`El ranking se descargó como ${filename}. ¿Borrar ahora todos los datos de la partida (sala, código y puntajes)?`,
+			);
+			if (!confirmed) {
+				view.say("El ranking se descargó. La partida sigue guardada: podés terminar y borrar cuando quieras.");
+				return;
+			}
+			const result = await client.deleteRoom({ roomId: room.roomId, code: room.code });
+			if (!alive()) return;
+			block(result.deleted
+				? "La partida terminó y se borraron los datos de la sala y sus puntajes."
+				: "La partida ya estaba borrada.");
+		}),
 		kick: (uid, alias) => { if (confirm(`¿Expulsar a ${alias} de esta sala?`)) void run(async () => { await client.kick(room.roomId, uid); view.say("Participante expulsado; el cupo quedó libre."); }); },
-		close: () => { if (confirm("¿Cerrar esta sala? Ya no se podrá ingresar.")) void run(async () => { await client.close(room.roomId); view.say("Sala cerrada."); }); },
 		copy: (url) => run(async () => {
 			if (!navigator.clipboard?.writeText) throw new Error("Copiá el enlace visible: este navegador no permite copiar automáticamente.");
 			await navigator.clipboard.writeText(url); view.say("Enlace copiado.");
@@ -54,7 +78,36 @@ export function renderLobbyScreen({ role, params, setup }) {
 	} });
 
 	function block(message) { terminal = true; view.block(message); }
-	function reportError(error) { if (!disposed && !terminal) view.say(error.message, true); }
+	// Un participante o una pantalla pública pierde el acceso cuando la sala se borra (S12) o
+	// cuando el anfitrión libera su cupo. La relectura de metadatos distingue esa pérdida de un
+	// error transitorio: la sala viva sigue siendo legible para sus miembros.
+	let lostAccess;
+	function handleLostAccess(error) {
+		if (disposed || terminal) return;
+		if (!room) { view.say(error?.message ?? "No se pudo comprobar la sala.", true); return; }
+		if (lostAccess) return;
+		const currentRoom = room;
+		lostAccess = (async () => {
+			const alive = await client.readRoomMeta(currentRoom.roomId).then((meta) => meta !== null).catch(() => false);
+			if (disposed || terminal || room !== currentRoom) return;
+			if (alive) { lostAccess = undefined; view.say(error?.message ?? "No se pudo comprobar la sala.", true); return; }
+			if (role === "player") {
+				const ban = await client.readOwnBan(currentRoom.roomId).catch(() => null);
+				if (disposed || terminal) return;
+				if (ban) { block("El administrador te sacó de esta sala. Esta identidad no puede volver a entrar."); return; }
+				// Mejor esfuerzo: el intento de código vencido propio no queda guardado (S12).
+				void client.clearStaleCodeAttempt().catch(() => {});
+				block("La partida terminó: el anfitrión cerró la sala y borró sus datos. Pedile el código de la próxima.");
+				return;
+			}
+			block("La partida terminó o el anfitrión liberó esta pantalla pública. Recargá la página para volver a entrar.");
+		})();
+	}
+	function reportError(error) {
+		if (disposed || terminal) return;
+		if (role !== "admin" && error?.code === LIVE_ERROR.permissionDenied) { handleLostAccess(error); return; }
+		view.say(error?.message ?? "No se pudo completar la operación local.", true);
+	}
 
 	async function run(action) {
 		if (disposed || terminal || busy) return;
@@ -133,6 +186,17 @@ export function renderLobbyScreen({ role, params, setup }) {
 			name: names.get(uid) ?? "Jugador",
 			score: client.roundScore(roundSnapshot, receipt).score ?? 0,
 		})).sort((a, b) => b.score - a.score));
+	}
+
+	/** Puntaje final por jugador: el comprobante del servidor o cero si no respondió. */
+	function scoreFor(uid) {
+		if (!roundSnapshot || !receipts?.[uid]) return 0;
+		const calculated = client.roundScore(roundSnapshot, receipts[uid]);
+		return calculated.ok ? (calculated.score ?? 0) : 0;
+	}
+
+	function rankingEntries() {
+		return (snapshot?.roster ?? []).map((person) => ({ alias: person.alias, score: scoreFor(person.uid) }));
 	}
 
 	function links(code) {

@@ -84,14 +84,26 @@ test("una colisión de código rechaza la sala entera y deja intacto el código 
 	assert.equal(record.roomId, first.roomId);
 });
 
-test("el código es de creación: no se reescribe ni se borra", async (t) => {
+test("el código es de creación: no se reescribe y sólo su anfitrión lo borra", async (t) => {
 	const host = await openHost();
-	t.after(() => host.close());
+	const other = await openHost({ subject: "jla-demo-host-b" });
+	const player = await openSession();
+	t.after(async () => {
+		await host.close();
+		await other.close();
+		await player.close();
+	});
 	const { code, roomId } = await createRoomFor(host);
 
 	await assert.rejects(() => host.update({ [`roomCodes/${code}/roomId`]: "otra-sala" }), (error) => error.code === "PERMISSION_DENIED");
-	await assert.rejects(() => host.remove(`roomCodes/${code}`), (error) => error.code === "PERMISSION_DENIED");
+	await assert.rejects(() => player.remove(`roomCodes/${code}`), (error) => error.code === "PERMISSION_DENIED");
+	await assert.rejects(() => other.remove(`roomCodes/${code}`), (error) => error.code === "PERMISSION_DENIED");
 	assert.equal((await ownerGet(`roomCodes/${code}`)).roomId, roomId);
+
+	// S12: el fin de partida del anfitrión dueño sí borra el código, junto con la sala y su
+	// índice (cubierto en cleanup.test.mjs). Aquí se fija que nadie más puede hacerlo.
+	await host.remove(`roomCodes/${code}`);
+	assert.equal(await ownerGet(`roomCodes/${code}`), null);
 });
 
 test("sin lista blanca o sin identidad de Google no se crea ninguna sala", async (t) => {
@@ -133,7 +145,7 @@ test("las hojas desconocidas y las escrituras de contenedor se rechazan", async 
 		["campo desconocido en meta", { [`rooms/${roomId}/meta/extra`]: "x" }],
 		["campo desconocido en tablero", { [`rooms/${roomId}/board/extra`]: "x" }],
 		["objeto meta completo", { [`rooms/${roomId}/meta`]: { status: "LOBBY" } }],
-		["sala completa", { [`rooms/${roomId}`]: { meta: {} } }],
+		["sala completa", { [`rooms/${roomId}`]: { meta: { title: "otra" } } }],
 		["estado de ronda inexistente", { [`rooms/${roomId}/state`]: { timer: 1 } }],
 		["raíz de códigos", { "roomCodes": { 999999: { roomId } } }],
 	]) {
