@@ -12,6 +12,7 @@ import {
 	BAN_FIELDS,
 	BOARD_FIELDS,
 	CODE_FIELDS,
+	HINT_MAX_CELLS,
 	LIVE_SCHEMA,
 	MEMBER_FIELDS,
 	PRESENCE_FIELDS,
@@ -36,7 +37,9 @@ import {
 	roundArchivePath,
 	roundArchiveReceiptPath,
 	roundArchiveRevealPath,
+	roundHintPath,
 	roundPath,
+	roundPrivateCellPath,
 	roundPrivatePath,
 	roundPublicPath,
 	roundRevealPath,
@@ -261,7 +264,33 @@ export function buildRoundOpenUpdate({ roomId, round }) {
 	update[roundPublicPath(roomId, "openedAt")] = SERVER_TIMESTAMP;
 	update[roundPrivatePath(roomId, "answer0")] = round.private.answerKeys[0];
 	update[roundPrivatePath(roomId, "answer1")] = round.private.answerKeys.at(-1);
+	// Celdas privadas de la palabra (S17): el servidor valida contra esta lista cada celda de la
+	// pista de mitad de ronda. Son tan privadas como la solución: los participantes no las leen.
+	for (const [index, cell] of (round.private.cells ?? []).entries()) {
+		if (!Number.isInteger(cell) || cell < 0 || cell >= 400 || index >= 20) {
+			throw new TypeError("La ronda preparada tiene celdas privadas inválidas.");
+		}
+		update[roundPrivateCellPath(roomId, index)] = cell;
+	}
 	update[usedWordPath(roomId, round.public.target)] = true;
+	return update;
+}
+
+/**
+ * Pista de mitad de ronda (S17): una o dos celdas de la palabra con la marca del servidor en
+ * la misma escritura. El servidor exige la mitad del tiempo cumplida, como máximo esas dos
+ * hojas, una sola escritura y que cada celda sea una celda de la solución privada.
+ */
+export function buildHintUpdate({ roomId, cells }) {
+	requireRoomId(roomId);
+	if (!Array.isArray(cells) || cells.length === 0 || cells.length > HINT_MAX_CELLS) {
+		throw new TypeError(`La pista debe tener entre 1 y ${HINT_MAX_CELLS} celdas.`);
+	}
+	const update = { [roundHintPath(roomId, "at")]: SERVER_TIMESTAMP };
+	for (const [index, cell] of cells.entries()) {
+		if (!Number.isInteger(cell) || cell < 0 || cell >= 400) throw new TypeError("La pista tiene una celda inválida.");
+		update[roundHintPath(roomId, `cell${index}`)] = cell;
+	}
 	return update;
 }
 

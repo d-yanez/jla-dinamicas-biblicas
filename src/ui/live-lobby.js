@@ -223,6 +223,8 @@ export function createLobbyView({ role, code = "", mode, actions, audioBase = ""
 		roundBetween: () => round.betweenRounds(),
 		/** Solución revelada (S15): la clave que ya validó el servidor contra la privada. */
 		roundReveal: (answerKey) => round.reveal(answerKey),
+		/** Pista de mitad de ronda (S17): celdas de la palabra que el servidor ya validó. */
+		roundHint: (list) => round.hint(list),
 		roundRanking: (entries) => round.ranking(entries),
 		roundAccumulated: (text) => round.accumulated(text),
 		roundResult: (message, score) => round.result(message, score),

@@ -550,7 +550,7 @@ async function runScenario(meter) {
 			for (const receipt of Object.values(receipts)) {
 				const calculated = host.roundScore(roundPublic, receipt);
 				ok(calculated.ok === true, `el comprobante de la ronda ${index + 1} se puntúa una vez`);
-				ok(calculated.score >= 500 && calculated.score <= 1000, "el puntaje del servidor queda entre 500 y 1000");
+				ok(calculated.score >= 100 && calculated.score <= 1000, "el puntaje del servidor queda entre 100 y 1000 (S18)");
 			}
 			// Guardado real con la ronda viva: el pico de la partida, medido (no extrapolado).
 			const stored = await readStoredBytes({ roomId, code, hostUid });
@@ -611,7 +611,7 @@ async function runScenario(meter) {
 		const ranking = buildCumulativeRanking({ archives, roster });
 		equal(ranking.length, PLAYERS, "el ranking acumulado tiene una fila por jugador");
 		for (const row of ranking) {
-			ok(row.score >= 500 * ROUNDS && row.score <= 1000 * ROUNDS, `el acumulado de ${row.alias} suma las ${ROUNDS} rondas`);
+			ok(row.score >= 100 * ROUNDS && row.score <= 1000 * ROUNDS, `el acumulado de ${row.alias} suma las ${ROUNDS} rondas`);
 			equal(row.rounds, ROUNDS, `el ranking de ${row.alias} cuenta las ${ROUNDS} rondas`);
 		}
 		ok(ranking.every((row, index) => index === 0 || ranking[index - 1].score >= row.score), "el ranking acumulado viene de mayor a menor");

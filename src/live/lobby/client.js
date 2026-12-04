@@ -14,7 +14,7 @@
 import { createId } from "../../core/ids.js";
 import { validateAvatar, validateCode, validateJoinInput, validateTitle } from "./alias.js";
 import { prepareBoardArtifact } from "./board.js";
-import { prepareRound, scoreReceipt, selectionKey, nextRoundIndex } from "../round/model.js";
+import { prepareRound, scoreReceipt, selectionKey, nextRoundIndex, hintCells, answerCells } from "../round/model.js";
 import { createCodeCandidates } from "./codes.js";
 import { assertLiveConfig, resolveLiveMode } from "./config.js";
 import { LIVE_ERROR, LiveError, isPermissionDenied, toLiveError } from "./errors.js";
@@ -45,6 +45,7 @@ import {
 	roundPublicPath,
 	roundReceiptsPath,
 	roundRevealPath,
+	roundHintPath,
 	roundPrivatePath,
 	roundsPath,
 	usedWordsPath,
@@ -67,6 +68,7 @@ import {
 import {
 	buildCloseUpdate,
 	buildCodeAttemptUpdate,
+	buildHintUpdate,
 	buildJoinUpdate,
 	buildKickUpdate,
 	buildLockUpdate,
@@ -682,6 +684,27 @@ export async function createLiveClient(options = {}) {
 	}
 
 	/**
+	 * Pista de mitad de ronda (S17): el anfitrión dueño publica una o dos celdas de la palabra
+	 * cuando ya pasó la mitad del tiempo. Sólo lee la solución privada para elegir celdas que
+	 * son de la palabra; el servidor compara cada celda con la lista privada y acepta una sola
+	 * escritura por ronda, así que adelantarse o inventar celdas se rechaza igual.
+	 */
+	async function publishHint(roomId) {
+		requireSession();
+		if (role !== "admin") throw new LiveError(LIVE_ERROR.notHost, "Sólo el administrador puede publicar la pista.");
+		const [round, answer0] = await Promise.all([
+			guarded(() => readPath(roundPublicPath(roomId)), LIVE_ERROR.permissionDenied, "No se pudo leer la ronda."),
+			guarded(() => readPath(roundPrivatePath(roomId, "answer0")), LIVE_ERROR.permissionDenied, "No se pudo leer la solución privada."),
+		]);
+		if (!round || typeof round.openedAt !== "number") throw new LiveError(LIVE_ERROR.noRound, "No hay una ronda abierta para la pista.");
+		if (typeof round.closedAt === "number") return null;
+		const cells = hintCells({ cells: answerCells(answer0) });
+		if (!cells) throw new LiveError(LIVE_ERROR.noRound, "Esta palabra no tiene celdas para mostrar una pista.");
+		await guarded(() => writeUpdate(buildHintUpdate({ roomId, cells })), LIVE_ERROR.permissionDenied, "No se pudo publicar la pista. Comprobá el estado de la ronda.");
+		return readPath(roundHintPath(roomId));
+	}
+
+	/**
 	 * Archiva la ronda que ya terminó: copia al ranking acumulado lo que el servidor validó y
 	 * borra la ronda viva en una sola escritura. El servidor exige que la ronda haya terminado
 	 * (reloj del servidor) o que el anfitrión la haya cerrado, así que adelantarse se rechaza.
@@ -766,6 +789,12 @@ export async function createLiveClient(options = {}) {
 	function subscribeRoundReveal(roomId, onValue, onError) {
 		requireSession();
 		return subscribePath(roundRevealPath(roomId), onValue, onError);
+	}
+
+	/** Pista de la ronda viva: la ven el anfitrión, los jugadores y la pantalla pública. */
+	function subscribeRoundHint(roomId, onValue, onError) {
+		requireSession();
+		return subscribePath(roundHintPath(roomId), onValue, onError);
 	}
 
 	/**
@@ -1048,8 +1077,10 @@ export async function createLiveClient(options = {}) {
 		advanceRound,
 		submitAnswer,
 		revealSolution,
+		publishHint,
 		subscribeRound,
 		subscribeRoundReveal,
+		subscribeRoundHint,
 		subscribeRoundArchives,
 		subscribeServerOffset,
 		subscribeOwnReceipt,

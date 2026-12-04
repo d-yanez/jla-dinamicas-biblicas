@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { prepareRound, selectionKey, scoreReceipt } from "../src/live/round/model.js";
+import { answerCells, hintCells, prepareRound, selectionKey, scoreReceipt } from "../src/live/round/model.js";
 
 const letters = Array(400).fill("A");
 letters[1] = "F";
@@ -47,12 +47,48 @@ test("selection accepts straight and reversed endpoints only within 20×20", () 
 
 test("receipt derives bounded score from server time and immutable duration", () => {
   const round = { openedAt: 10_000, durationMs: 60_000 };
+  // S18: 100 puntos por entrar en la ventana y hasta 900 más según el tiempo restante.
   assert.deepEqual(scoreReceipt(round, 10_000), { ok: true, remainingMs: 60_000, score: 1000 });
-  assert.deepEqual(scoreReceipt(round, 40_000), { ok: true, remainingMs: 30_000, score: 750 });
-  assert.deepEqual(scoreReceipt(round, 69_999), { ok: true, remainingMs: 1, score: 500 });
+  assert.deepEqual(scoreReceipt(round, 40_000), { ok: true, remainingMs: 30_000, score: 550 });
+  assert.deepEqual(scoreReceipt(round, 69_999), { ok: true, remainingMs: 1, score: 100 });
   assert.equal(scoreReceipt(round, 70_000).ok, false);
   assert.equal(scoreReceipt(round, 9_999).ok, false);
   assert.equal(scoreReceipt({ ...round, durationMs: 0 }, 10_000).ok, false);
+});
+
+test("la pista de mitad de ronda elige una o dos celdas de la palabra con el azar inyectado", () => {
+  const cells = [62, 82, 102, 122];
+  // Determinista: el primer azar elige la celda y el segundo la compañera no adyacente.
+  assert.deepEqual(hintCells({ cells, random: () => 0 }), [62, 102]);
+  assert.deepEqual(hintCells({ cells, random: () => 0.999 }), [82, 122]);
+  assert.deepEqual(hintCells({ cells: [10, 30, 50, 70, 90], random: () => 0.5 }), [50, 90], "la segunda celda sale de las que no tocan a la primera");
+  assert.deepEqual(hintCells({ cells, random: () => 0 }), hintCells({ cells, random: () => 0 }), "la misma semilla da la misma pista");
+});
+
+test("la pista nunca marca celdas adyacentes ni la palabra entera", () => {
+  const cells = [62, 82, 102, 122, 142];
+  for (let step = 0; step < 40; step += 1) {
+    const random = () => ((step * 37) % 100) / 100;
+    const hint = hintCells({ cells, random });
+    assert.ok(Array.isArray(hint) && hint.length >= 1 && hint.length <= 2, `una o dos celdas: ${JSON.stringify(hint)}`);
+    for (const cell of hint) assert.equal(cells.includes(cell), true, "cada celda es de la palabra");
+    assert.equal(new Set(hint).size, hint.length, "no repite celdas");
+    if (hint.length === 2) {
+      const [first, second] = hint.map((cell) => cells.indexOf(cell));
+      assert.ok(Math.abs(first - second) >= 2, "las dos celdas están separadas por al menos una letra");
+    }
+    assert.ok(hint.length < cells.length, "nunca publica la palabra completa");
+  }
+  // Palabras cortas: una sola celda, nunca la primera y la última juntas.
+  for (const short of [[1, 0], [5, 25, 45]]) {
+    const hint = hintCells({ cells: short, random: () => 0.999 });
+    assert.equal(hint.length, 1, `una sola celda para ${short.length} letras`);
+    assert.equal(short.includes(hint[0]), true);
+  }
+  assert.equal(hintCells({ cells: [7] }), null, "una sola letra no da pista");
+  assert.equal(hintCells({ cells: [] }), null);
+  assert.equal(hintCells({ cells: null }), null);
+  assert.equal(hintCells(), null);
 });
 
 test("la solución revelada son sólo las celdas de la palabra anunciada", async () => {

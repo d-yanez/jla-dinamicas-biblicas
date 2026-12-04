@@ -52,6 +52,12 @@
 .live-round__cell[data-reveal=true] { background: var(--accent); color: var(--surface-brand); font-weight: 800; outline: 2px solid var(--surface-brand); outline-offset: -2px; }
 .live-lobby--projector .live-round__cell[data-reveal=true] { outline-width: 3px; }
 
+/* S17: pista de mitad de ronda. Estilo propio, distinto del revelado: borde punteado, sin
+   relleno, para que una celda de la pista nunca se confunda con la solución. */
+.live-round__cell[data-hint=true] { background: var(--surface-raised); font-weight: 800; outline: 2px dashed var(--surface-brand); outline-offset: -3px; }
+.live-lobby--projector .live-round__cell[data-hint=true] { outline-width: 3px; }
+.live-round__cell[data-hint=true][data-reveal=true] { outline-style: solid; }
+
 /* S14: música de fondo, sólo en la pantalla pública y en el anfitrión. */
 .live-music { display: grid; gap: var(--space-2); min-width: 0; }
 .live-music__heading { margin: 0; }

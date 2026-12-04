@@ -410,6 +410,56 @@ try {
 		assert.match(await projector.page.locator("[data-round-ranking]").innerText(), new RegExp(`1\\. Ana · ${totalScore} puntos`, "u"));
 		await ana.page.screenshot({ path: "/tmp/jla-live-round-player-acumulado.png", fullPage: true });
 	});
+	await step("a mitad de ronda el teléfono que no respondió ve la pista sin ver la solución", async () => {
+		// S17: palabra corta (12 s) para que la mitad llegue a los 6 s. Bruno no respondió esta
+		// ronda, así que es quien tiene que ver la pista marcada con su propio estilo.
+		const third = Object.values(expectedBoard.placements)[2];
+		const direction = (await import("../src/core/sopa.js")).directionById(third.direction);
+		const wordCells = Array.from({ length: third.normalized.length }, (_, index) => (third.start.row + direction.dr * index) * 20 + third.start.col + direction.dc * index);
+		const markedCells = (page) => page.evaluate(() => [...document.querySelectorAll("[data-round-cell]")]
+			.map((cell, index) => (cell.dataset.hint === "true" ? index : -1)).filter((index) => index >= 0));
+		await admin.locator("#round-word").selectOption(third.wordId);
+		await admin.locator("#round-duration").fill("12");
+		await admin.getByRole("button", { name: "Iniciar ronda" }).click();
+		await bruno.page.locator("[data-round-target]").filter({ hasText: third.normalized }).waitFor();
+		assert.equal(await bruno.page.locator("[data-hint=true]").count(), 0, "al abrir la palabra todavía no hay pista");
+		assert.equal(await fixtures.ownerGet(`rooms/${roomId}/round/hint`), null, "la pista no se escribe antes de la mitad");
+		// Una sola escritura del anfitrión a mitad de ronda: el servidor la valida y el jugador la ve.
+		await bruno.page.waitForFunction((expected) => {
+			const marked = [...document.querySelectorAll("[data-round-cell]")]
+				.map((cell, index) => (cell.dataset.hint === "true" ? index : -1)).filter((index) => index >= 0);
+			return marked.length >= 1 && marked.length <= 2 && marked.every((index) => expected.includes(index));
+		}, wordCells, { timeout: 20_000 });
+		const hintOnPlayer = await markedCells(bruno.page);
+		assert.ok(hintOnPlayer.length >= 1 && hintOnPlayer.length <= 2, `una o dos celdas marcadas: ${hintOnPlayer.join(", ")}`);
+		assert.equal(hintOnPlayer.every((index) => wordCells.includes(index)), true, "sólo celdas de la palabra anunciada");
+		if (hintOnPlayer.length === 2) {
+			const [first, second] = hintOnPlayer.map((index) => wordCells.indexOf(index));
+			assert.ok(Math.abs(first - second) >= 2, "las dos celdas de la pista no son contiguas");
+		}
+		assert.equal(await bruno.page.locator("[data-reveal=true]").count(), 0, "la pista no es la solución revelada");
+		await bruno.page.locator("[data-round-hint-note]").filter({ hasText: "Pista de mitad de ronda" }).waitFor();
+		await projector.page.waitForFunction((expected) => {
+			const marked = [...document.querySelectorAll("[data-round-cell]")]
+				.map((cell, index) => (cell.dataset.hint === "true" ? index : -1)).filter((index) => index >= 0);
+			return marked.length >= 1 && marked.every((index) => expected.includes(index));
+		}, wordCells, { timeout: 20_000 });
+		assert.deepEqual(await markedCells(projector.page), hintOnPlayer, "la pantalla pública marca las mismas celdas");
+		const storedHint = await fixtures.ownerGet(`rooms/${roomId}/round/hint`);
+		assert.equal(typeof storedHint.at, "number", "la marca de la pista la pone el servidor");
+		assert.deepEqual([storedHint.cell0, storedHint.cell1].filter((cell) => Number.isInteger(cell)), hintOnPlayer);
+		assert.equal(storedHint.cell2, undefined, "nunca hay una tercera celda");
+		await bruno.page.screenshot({ path: "/tmp/jla-live-round-hint-player.png", fullPage: true });
+
+		// La pista desaparece cuando empieza la palabra siguiente: se archiva la ronda y se apaga.
+		const closeButton = admin.getByRole("button", { name: "Terminar la ronda ahora", exact: true });
+		if (await closeButton.isVisible()) await closeButton.click();
+		await admin.getByRole("button", { name: "Siguiente palabra", exact: true }).click();
+		await admin.locator("[data-round-progress]").filter({ hasText: "Palabra 4 de 10" }).waitFor();
+		await bruno.page.waitForFunction(() => document.querySelectorAll("[data-hint=true]").length === 0, null, { timeout: 10_000 });
+		assert.equal(await bruno.page.locator("[data-hint=true]").count(), 0, "la pista de la ronda archivada se apaga");
+		assert.equal(await bruno.page.locator("[data-round-hint-note]").isVisible(), false);
+	});
 	await step("expulsión libera cupo y no cambia la identidad expulsada al recargar", async () => {
 		const uid = await publicPlayerUid(bruno.page);
 		await admin.getByRole("button", { name: "Expulsar a Bruno", exact: true }).click();

@@ -298,7 +298,9 @@ que una pantalla recargada —con un UID anónimo nuevo— no quede sin cupo.
    desde la primera letra hasta la última, o seleccionalas una a una; podés ajustar el zoom.
    Una respuesta incorrecta permite reintentar sin descuento, con un intento por segundo por
    identidad verificado por las reglas del emulador. Una respuesta correcta obtiene un único
-   comprobante por identidad y ronda: el tiempo del servidor determina entre 500 y 1000 puntos. El
+   comprobante por identidad y ronda: el tiempo del servidor decide el puntaje con
+   `100 + round(900 × tiempo restante / duración)`, es decir 1000 al abrir la palabra y 100 al
+   borde del cierre (S18). El
    anfitrión ve el puntaje derivado; el proyector sólo ve el tablero, el tiempo y el ranking
    acumulado. No se escribe una cuenta atrás cada segundo. Tras recargar, la misma identidad
    conserva su comprobante.
@@ -335,7 +337,19 @@ que una pantalla recargada —con un UID anónimo nuevo— no quede sin cupo.
    clásicos, y el logo del encabezado no navega mientras se está en una ruta de jugador o de
    pantalla pública. El anfitrión conserva su **Volver al inicio**.
 
-9. En el modo emulador el QR contiene `127.0.0.1`: **no sirve desde un teléfono físico distinto**.
+9. **Pista de mitad de ronda (S17).** Pasada la mitad del tiempo, el navegador del anfitrión
+   publica solo —una única escritura, no una por segundo (S7)— una o dos celdas de la palabra
+   elegidas al azar y separadas entre sí por al menos una letra; con palabras de tres letras o
+   menos publica una sola celda, y nunca la palabra entera. Las celdas quedan marcadas en el
+   tablero de los teléfonos que no la encontraron y en la pantalla pública, con un borde
+   punteado propio, distinto del de la solución revelada. El servidor sólo acepta la escritura
+   del anfitrión dueño y autorizado, sólo desde `openedAt + durationMs / 2`, como máximo dos
+   celdas, cada una de la lista privada de celdas de esa palabra, y una sola vez por ronda. La
+   pista vive dentro de la ronda viva, así que desaparece cuando empieza la palabra siguiente;
+   no reabre intentos ni cambia puntajes. El temporizador se agenda con el reloj del servidor y
+   se re-evalúa al reconectar.
+
+10. En el modo emulador el QR contiene `127.0.0.1`: **no sirve desde un teléfono físico distinto**.
    Lo comprobado es un navegador con viewport móvil en este equipo (360x640 y 390x844, sin
    desborde horizontal y con objetivos táctiles de al menos 44 px), jugando dos rondas seguidas. El modo público arma el
    enlace del sitio publicado, sin loopback y sin `?modo=emulador` (ver «Enlaces y textos por
