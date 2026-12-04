@@ -1,7 +1,7 @@
 # Créditos de la música de fondo
 
 Música instrumental incluida en el repositorio para la pantalla pública y la pantalla del
-anfitrión de JLA Live. Las tres pistas están dedicadas al **dominio público con CC0 1.0**
+anfitrión de JLA Live. Las cuatro pistas están dedicadas al **dominio público con CC0 1.0**
 («Public Domain Dedication»): se pueden usar, copiar, modificar y distribuir sin pedir permiso
 ni pagar regalías. La licencia de cada una se verificó en su página de origen el 2026-12-04
 (metadata `LicenseShortName: CC0` y `LicenseUrl: http://creativecommons.org/publicdomain/zero/1.0/`).
@@ -13,9 +13,14 @@ CDN ni red externa) y pesan menos de 3 MB cada uno.
 
 | Archivo | Título | Autor | Fuente original (página con la licencia) | Licencia | Duración | Tamaño |
 | --- | --- | --- | --- | --- | --- | --- |
+| `horror-suspense.mp3` | Horror Suspense (pista por defecto) | Rafael Krux | https://commons.wikimedia.org/wiki/File:Rafael_Krux_-_Horror_Suspense.ogg | CC0 1.0 (dominio público) | 140 s | 1.7 MB |
 | `soft-calm.mp3` | Soft Calm | Jorge Mario Zuleta | https://commons.wikimedia.org/wiki/File:01._Jorge_Mario_Zuleta_-_01-_Soft_Calm.ogg | CC0 1.0 (dominio público) | 60 s | 963 kB |
 | `sweet-sun.mp3` | Sweet Sun | Loyalty Freak Music | https://commons.wikimedia.org/wiki/File:Loyalty_Freak_Music_-_04_-_Sweet_Sun.ogg | CC0 1.0 (dominio público) | 119 s | 1.9 MB |
 | `merfolk-music-box.mp3` | Merfolk Music Box | Komiku | https://commons.wikimedia.org/wiki/File:Komiku_-_46_-_Merfolk_Music_Box.ogg | CC0 1.0 (dominio público) | 63 s | 1.0 MB |
+
+`horror-suspense.mp3` se agregó el 2026-12-04 (S28): su ficha de Commons declara CC0 y cita
+como origen FreePD (`https://freepd.com/horror.php`). Se partió del MP3 que genera Commons y
+se recodificó a 96 kbps estéreo sin metadatos para que pese 1,7 MB.
 
 ## Cómo se verificó cada licencia
 

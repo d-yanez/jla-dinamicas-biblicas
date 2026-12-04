@@ -14,8 +14,17 @@ export const MUSIC_VOLUME_KEY = "jla.v2.live.music.volume";
 /** Volumen inicial: audible sin sorprender a la sala. */
 export const MUSIC_DEFAULT_VOLUME = 0.6;
 
-/** Pistas incluidas en `assets/audio/`. Instrumentales, CC0, menos de 3 MB cada una. */
+/** Pistas incluidas en `assets/audio/`. Instrumentales, CC0, hasta 3 MB cada una. */
 export const MUSIC_TRACKS = Object.freeze([
+	// S28: la pista de suspenso es la primera y por eso la que suena por defecto.
+	Object.freeze({
+		id: "horror-suspense",
+		title: "Horror Suspense",
+		artist: "Rafael Krux",
+		license: "CC0 1.0 (dominio público)",
+		file: "horror-suspense.mp3",
+		source: "https://commons.wikimedia.org/wiki/File:Rafael_Krux_-_Horror_Suspense.ogg",
+	}),
 	Object.freeze({
 		id: "soft-calm",
 		title: "Soft Calm",
