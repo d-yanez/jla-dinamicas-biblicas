@@ -3,7 +3,9 @@ import { test } from "node:test";
 
 import {
 	DEFAULT_LIVE_WORDS,
+	LIVE_BOARD_SIZE,
 	LIVE_DIFFICULTIES,
+	LIVE_MAX_WORD_LENGTH,
 	PREVIEW_COUNT,
 	approveLivePreview,
 	changeLiveDifficulty,
@@ -18,6 +20,7 @@ import {
 	validateLiveWords,
 } from "../src/core/sopa-live-setup.js";
 import { DIRECTIONS, generateVariant } from "../src/core/sopa.js";
+import { normalizeWord } from "../src/core/letters.js";
 
 function generated(level = "facil") {
 	const setup = changeLiveDifficulty(createDefaultSetup(), level);
@@ -26,20 +29,23 @@ function generated(level = "facil") {
 	return result.state;
 }
 
-test("la configuración inicial trae las diez palabras del mockup, con acentos, y todas son editables", () => {
+test("la configuración inicial trae las diez palabras de S20, en su orden, y todas son editables", () => {
 	const setup = createDefaultSetup();
 	assert.deepEqual(setup.words.map((word) => word.text), [
-		"FE",
-		"CRUZ",
-		"PODER",
-		"CRISTO",
+		"LUCAS",
+		"ISAIAS",
 		"GRACIA",
-		"PECADO",
-		"JUSTICIA",
-		"EVANGELIO",
-		"SALVACIÓN",
-		"RECONCILIACIÓN",
+		"JUICIO",
+		"URGENCIA",
+		"COMA",
+		"PREDICAR",
+		"MENSAJE",
+		"TIEMPO",
+		"PAUSA",
 	]);
+	assert.equal(LIVE_BOARD_SIZE, 12, "S19: el tablero en vivo es de 12 × 12");
+	assert.equal(LIVE_MAX_WORD_LENGTH, 12, "S19: las palabras entran en 12 letras");
+	assert.ok(DEFAULT_LIVE_WORDS.every((text) => normalizeWord(text).length <= LIVE_MAX_WORD_LENGTH), "las diez de S20 entran en 12 letras");
 	assert.deepEqual(DEFAULT_LIVE_WORDS.length, 10);
 	assert.equal(validateLiveWords(setup.words).ok, true, "las diez palabras por defecto son válidas");
 
@@ -92,14 +98,16 @@ test("las palabras se validan: vacía, con signos, larga y repetida normalizada"
 	assert.equal(punctuation.errors[0].index, 0);
 	assert.match(punctuation.errors[0].message, /letras/u);
 
-	const tooLong = validateLiveWords(withText(0, "A".repeat(21)));
+	const tooLong = validateLiveWords(withText(0, "A".repeat(13)));
 	assert.equal(tooLong.ok, false);
-	assert.match(tooLong.errors[0].message, /20/u);
+	assert.equal(tooLong.errors[0].message, "La palabra 1 supera las 12 letras.", "S19: el mensaje nombra el tope de 12 letras");
+	const boundary = validateLiveWords(withText(0, "A".repeat(12)));
+	assert.equal(boundary.ok, true, "doce letras entran en el tablero de 12 × 12");
 
-	const duplicated = validateLiveWords(withText(1, "fe"));
+	const duplicated = validateLiveWords(withText(1, "lucas"));
 	assert.equal(duplicated.ok, false);
 	assert.equal(duplicated.errors[0].index, 1);
-	assert.match(duplicated.errors[0].message, /FE/u);
+	assert.match(duplicated.errors[0].message, /LUCAS/u);
 
 	const wrongCount = validateLiveWords(setup.words.slice(0, 9));
 	assert.equal(wrongCount.ok, false);
@@ -258,18 +266,19 @@ test("una configuración guardada corrupta o falsificada no se acepta", () => {
 	const approved = approveLivePreview(withPreviews, withPreviews.previews[0].id).state;
 	const record = JSON.parse(JSON.stringify(serializeLiveSetup(approved)));
 	assert.equal(record.version, 1);
-	assert.equal(record.size, 20);
+	assert.equal(record.size, 12, "S19: la configuración guardada declara 12 × 12");
 	assert.equal(record.wordCount, 10);
 	assert.equal(restoreLiveSetup(record).ok, true);
 
 	assert.equal(restoreLiveSetup(null).ok, false);
 	assert.equal(restoreLiveSetup([]).ok, false);
 	assert.equal(restoreLiveSetup({ ...record, version: 99 }).ok, false);
-	assert.equal(restoreLiveSetup({ ...record, size: 10 }).ok, false, "el tamaño guardado debe ser 20");
+	assert.equal(restoreLiveSetup({ ...record, size: 20 }).ok, false, "un tablero guardado de 20 × 20 ya no sirve");
+	assert.equal(restoreLiveSetup({ ...record, size: 10 }).ok, false, "el tamaño guardado debe ser 12");
 	assert.equal(restoreLiveSetup({ ...record, wordCount: 9 }).ok, false, "el conteo guardado debe ser 10");
 
 	const target = record.previews[0].placements[0];
-	const index = target.start.row * 20 + target.start.col;
+	const index = target.start.row * 12 + target.start.col;
 	const forgedGrid = `${record.previews[0].grid.slice(0, index)}Z${record.previews[0].grid.slice(index + 1)}`;
 	const forged = restoreLiveSetup({
 		...record,
@@ -318,4 +327,48 @@ test("una configuración guardada corrupta o falsificada no se acepta", () => {
 	const noWords = restoreLiveSetup({ ...record, words: [{ id: "x", text: "FE" }] });
 	assert.equal(noWords.ok, false);
 	assert.equal(noWords.state.words.length, 10, "sin palabras legibles se vuelve a las diez por defecto");
+});
+
+test("S19/S20: las diez palabras nuevas caben en 12 × 12 en las tres dificultades", () => {
+	for (const level of LIVE_DIFFICULTIES) {
+		const setup = changeLiveDifficulty(createDefaultSetup(), level.id);
+		let placed = 0;
+		for (let seed = 0; seed < 12; seed += 1) {
+			const result = generateLivePreviews(setup, { seedFactory: (index) => `s20-${level.id}-${seed}-${index}` });
+			assert.equal(result.ok, true, `${level.id} intento ${seed}: ${result.error ?? ""}`);
+			for (const variant of result.state.previews) {
+				assert.equal(variant.size, 12, `${level.id}: el tablero es de 12 × 12`);
+				assert.equal(variant.grid.length, 144, `${level.id}: la cuadrícula guarda 144 letras`);
+				assert.equal(variant.placements.length, 10, `${level.id}: se ubican las diez palabras`);
+				assert.deepEqual(
+					variant.placements.map((placement) => placement.normalized).sort(),
+					["COMA", "GRACIA", "ISAIAS", "JUICIO", "LUCAS", "MENSAJE", "PAUSA", "PREDICAR", "TIEMPO", "URGENCIA"],
+					`${level.id}: cada ubicación es una de las diez palabras de S20`,
+				);
+				for (const placement of variant.placements) {
+					assert.ok(placement.start.row >= 0 && placement.start.row < 12, `${level.id}: la fila entra en el tablero`);
+					assert.ok(placement.start.col >= 0 && placement.start.col < 12, `${level.id}: la columna entra en el tablero`);
+				}
+				placed += 1;
+			}
+		}
+		assert.equal(placed, 36, `${level.id}: doce generaciones dan tres tableros cada una`);
+	}
+});
+
+test("S19: un tablero guardado de 20 × 20 pide volver a aprobar y conserva las palabras escritas", () => {
+	const withPreviews = generated();
+	const approved = approveLivePreview(withPreviews, withPreviews.previews[0].id).state;
+	// Un registro escrito por la versión anterior del configurador: declaraba 20 × 20.
+	const stale = { ...JSON.parse(JSON.stringify(serializeLiveSetup(approved))), size: 20 };
+	const restored = restoreLiveSetup(stale);
+	assert.equal(restored.ok, false, "el tablero viejo no se acepta como si fuera el actual");
+	assert.deepEqual(restored.state.previews, [], "ninguna variante de 20 × 20 sobrevive");
+	assert.equal(restored.state.approvedVariantId, "", "la aprobación vieja se retira");
+	assert.equal(restored.state.selectedVariantId, "");
+	assert.deepEqual(restored.state.words, stale.words, "las palabras escritas se conservan para corregirlas");
+	assert.ok(
+		restored.warnings.some((warning) => /20 × 20/u.test(warning) && /12 × 12/u.test(warning)),
+		`el aviso nombra los dos tamaños: ${restored.warnings.join(" | ")}`,
+	);
 });

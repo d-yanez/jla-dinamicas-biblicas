@@ -39,9 +39,9 @@ try{
    await page.getByRole('button',{name:'Generar 3 variantes',exact:true}).click();await page.getByRole('button',{name:'Aprobar esta variante',exact:true}).click();
    await page.getByRole('radio',{name:/Difícil/u}).check();
    let r=JSON.parse(await raw(page));assert.equal(r.difficulty,'dificil');assert.deepEqual(r.previews,[]);assert.equal(r.approvedVariantId,'');
-   await page.getByLabel('Palabra 2',{exact:true}).fill('fé');
+   await page.getByLabel('Palabra 2',{exact:true}).fill('lúcas');
    assert.equal(await page.getByRole('button',{name:'Generar 3 variantes',exact:true}).isDisabled(),true);
-   assert.match(await page.locator('.live-setup__errors').textContent(),/La palabra 2 repite «FE» \(ya está en la 1\)\./u);
+   assert.match(await page.locator('.live-setup__errors').textContent(),/La palabra 2 repite «LUCAS» \(ya está en la 1\)\./u);
    const before=hash(await raw(page));await page.reload();await page.locator('.live-setup__errors').waitFor();assert.equal(hash(await raw(page)),before);
    assert.deepEqual(await page.evaluate(()=>Object.keys(localStorage).sort()),[key,'unrelated'].sort());assert.equal(await page.evaluate(()=>localStorage.getItem('unrelated')),'unchanged');
    await page.getByLabel('Palabra 1',{exact:true}).fill('');await page.reload();await page.locator('.live-setup__errors').waitFor();assert.equal(await page.getByLabel('Palabra 1',{exact:true}).inputValue(),'');assert.equal(await page.locator('.sopa-grid__cell').count(),0);
@@ -49,7 +49,7 @@ try{
  });
  await check('S1/S2 browser hand-edited duplicate cannot restore an approved board',async()=>{
   const state=M.generateLivePreviews(M.createDefaultSetup(),{seedFactory:i=>`browser-forged-${i}`}).state;
-  const record=M.serializeLiveSetup(M.approveLivePreview(state,state.previews[0].id).state);record.words[1].text='fé';
+  const record=M.serializeLiveSetup(M.approveLivePreview(state,state.previews[0].id).state);record.words[1].text='lúcas';
   const serialized=JSON.stringify(record);
   const {context,page}=await newPage(({key,serialized})=>localStorage.setItem(key,serialized),{key,serialized});
   try{

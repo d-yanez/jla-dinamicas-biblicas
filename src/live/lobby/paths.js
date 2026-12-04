@@ -88,6 +88,8 @@ export const AVATAR_IDS = Object.freeze([
 	"heart",
 ]);
 
+import { LIVE_BOARD_SIZE, LIVE_MAX_WORD_LENGTH } from "../../core/sopa-live-setup.js";
+
 /** Realtime Database server timestamp placeholder. The server replaces it, never the client. */
 export const SERVER_TIMESTAMP = Object.freeze({ ".sv": "timestamp" });
 
@@ -99,8 +101,8 @@ const VIEWER_SLOT_PATTERN = /^[0-2]$/;
 const SEAT_PATTERN = /^(?:[0-9]|[12][0-9])$/;
 /** Índices de ronda archivada: 0..9, o sea el tope de `MAX_ROUNDS_PER_ROOM`. */
 const ROUND_INDEX_PATTERN = /^[0-9]$/;
-/** Palabra anunciada en mayúsculas: el mismo patrón que exige la regla del servidor. */
-const ROUND_WORD_PATTERN = /^[A-Z]{2,20}$/;
+/** Palabra anunciada en mayúsculas: el mismo patrón que exige la regla del servidor (2 a 12 letras). */
+const ROUND_WORD_PATTERN = new RegExp(`^[A-Z]{2,${LIVE_BOARD_SIZE}}$`, "u");
 
 export function isRoomId(value) {
 	return typeof value === "string" && ROOM_ID_PATTERN.test(value);
@@ -128,7 +130,7 @@ export function isRoundIndex(value) {
 	return typeof value === "string" && ROUND_INDEX_PATTERN.test(value);
 }
 
-/** Palabra anunciada válida para el servidor (mayúsculas sin acentos, 2 a 20 letras). */
+/** Palabra anunciada válida para el servidor (mayúsculas sin acentos, 2 a 12 letras). */
 export function isRoundWord(value) {
 	return typeof value === "string" && ROUND_WORD_PATTERN.test(value);
 }
@@ -258,10 +260,10 @@ export function roundHintPath(roomId, field) {
 	return field === undefined ? base : `${base}/${required(field, /^[A-Za-z0-9]{2,16}$/, "el campo de la pista")}`;
 }
 
-/** Celdas privadas de la palabra (`cell0`..`cell19`): el servidor las usa para validar la pista. */
+/** Celdas privadas de la palabra (`cell0`..`cell11`, una por letra): el servidor las usa para validar la pista. */
 export function roundPrivateCellPath(roomId, index) {
-	if (!Number.isInteger(index) || index < 0 || index >= 20) {
-		throw new TypeError("La celda privada de la palabra debe estar entre 0 y 19.");
+	if (!Number.isInteger(index) || index < 0 || index >= LIVE_MAX_WORD_LENGTH) {
+		throw new TypeError(`La celda privada de la palabra debe estar entre 0 y ${LIVE_MAX_WORD_LENGTH - 1}.`);
 	}
 	return roundPrivatePath(roomId, `cell${index}`);
 }

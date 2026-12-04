@@ -6,6 +6,7 @@
 
 import { validateAlias, validateAvatar, validateTitle } from "./alias.js";
 import { validateCode } from "./alias.js";
+import { LIVE_BOARD_SIZE, LIVE_MAX_WORD_LENGTH } from "../../core/sopa-live-setup.js";
 import { answerCells } from "../round/model.js";
 import { isConnectionId, isRoundIndex, isRoomId, isSeat, isUid, isViewerSlot } from "./paths.js";
 import {
@@ -267,7 +268,7 @@ export function buildRoundOpenUpdate({ roomId, round }) {
 	// Celdas privadas de la palabra (S17): el servidor valida contra esta lista cada celda de la
 	// pista de mitad de ronda. Son tan privadas como la solución: los participantes no las leen.
 	for (const [index, cell] of (round.private.cells ?? []).entries()) {
-		if (!Number.isInteger(cell) || cell < 0 || cell >= 400 || index >= 20) {
+		if (!Number.isInteger(cell) || cell < 0 || cell >= LIVE_BOARD_SIZE * LIVE_BOARD_SIZE || index >= LIVE_MAX_WORD_LENGTH) {
 			throw new TypeError("La ronda preparada tiene celdas privadas inválidas.");
 		}
 		update[roundPrivateCellPath(roomId, index)] = cell;
@@ -288,7 +289,7 @@ export function buildHintUpdate({ roomId, cells }) {
 	}
 	const update = { [roundHintPath(roomId, "at")]: SERVER_TIMESTAMP };
 	for (const [index, cell] of cells.entries()) {
-		if (!Number.isInteger(cell) || cell < 0 || cell >= 400) throw new TypeError("La pista tiene una celda inválida.");
+		if (!Number.isInteger(cell) || cell < 0 || cell >= LIVE_BOARD_SIZE * LIVE_BOARD_SIZE) throw new TypeError("La pista tiene una celda inválida.");
 		update[roundHintPath(roomId, `cell${index}`)] = cell;
 	}
 	return update;

@@ -305,7 +305,7 @@ test("el jugador no puede cambiar estado, temporizador, roles ni el tablero", as
 		["temporizador", () => player.update({ [`rooms/${roomId}/timer`]: { endsAt: 1 } })],
 		["estado de ronda", () => player.update({ [`rooms/${roomId}/state/phase`]: "PLAYING" })],
 		["rol administrativo", () => player.update({ [`rooms/${roomId}/roles/${player.uid}`]: "host" })],
-		["tablero", () => player.update({ [`rooms/${roomId}/board/grid`]: "A".repeat(400) })],
+		["tablero", () => player.update({ [`rooms/${roomId}/board/grid`]: "A".repeat(144) })],
 		["soluciones", () => player.update({ [`rooms/${roomId}/private/solutions`]: { 0: "A" } })],
 	]) {
 		await assert.rejects(action, (error) => error.code === "PERMISSION_DENIED", label);

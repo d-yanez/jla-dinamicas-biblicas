@@ -48,7 +48,7 @@ test("guardar y leer conserva palabras, nivel, variantes y la aprobada", () => {
 	assert.ok(storage.data.has("jla.v2.sopa.liveSetup"), "se escribe en la clave propia");
 	const raw = JSON.parse(storage.data.get("jla.v2.sopa.liveSetup"));
 	assert.equal(raw.version, 1);
-	assert.equal(raw.size, 20);
+	assert.equal(raw.size, 12, "S19: el tablero guardado es de 12 × 12");
 	assert.equal(raw.wordCount, 10);
 	assert.equal(raw.approvedVariantId, chosen.id);
 
@@ -58,6 +58,30 @@ test("guardar y leer conserva palabras, nivel, variantes y la aprobada", () => {
 	assert.equal(read.state.approvedVariantId, chosen.id);
 	assert.equal(read.state.difficulty, setup.difficulty);
 	assert.deepEqual(read.state.previews.map((variant) => variant.grid), setup.previews.map((variant) => variant.grid));
+});
+
+test("un tablero guardado de 20 × 20 no rompe la pantalla: pide volver a aprobar", () => {
+	const setup = approvedSetup();
+	const chosen = setup.previews[0];
+	const stale = {
+		version: 1,
+		size: 20,
+		wordCount: 10,
+		difficulty: "facil",
+		words: ["FE", "CRUZ", "PODER", "CRISTO", "GRACIA", "PECADO", "JUSTICIA", "EVANGELIO", "SALVACIÓN", "RECONCILIACIÓN"].map((text, index) => ({ id: `sopa-live-${index + 1}`, text })),
+		previews: [],
+		selectedVariantId: chosen.id,
+		approvedVariantId: chosen.id,
+		savedAt: new Date().toISOString(),
+	};
+	const storage = memoryStorage({ "jla.v2.sopa.liveSetup": JSON.stringify(stale) });
+	const result = readStoredLiveSetup(storage);
+	assert.equal(result.stored, true, "el registro viejo existe y se leyó");
+	assert.equal(result.ok, false, "no se acepta como tablero actual");
+	assert.deepEqual(result.state.previews, [], "ninguna variante de 20 × 20 se muestra");
+	assert.equal(result.state.approvedVariantId, "", "la aprobación vieja se retira: hay que volver a aprobar");
+	assert.equal(result.state.words.length, 10, "la pantalla sigue usable con diez palabras");
+	assert.ok(result.warnings.length > 0, "el motivo se comunica en la pantalla");
 });
 
 test("no toca las claves clásicas ni las preferencias", () => {

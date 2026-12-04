@@ -437,7 +437,7 @@ export function snapshotHash(value) {
 	return `${(hash >>> 0).toString(16)}:${text.length}`;
 }
 
-/** Configuración con un tablero aprobado de verdad (20×20, diez palabras). */
+/** Configuración con un tablero aprobado de verdad (12×12, diez palabras de S20). */
 export function approvedSetup(difficulty = "facil") {
 	const setup = changeLiveDifficulty(createDefaultSetup(), difficulty);
 	const generated = generateLivePreviews(setup);

@@ -1,6 +1,7 @@
 // Public round preparation and read-only scoring projection. Security is enforced by
 // emulator rules; these functions cannot authorize a score or a membership by themselves.
-import { pathCells, directionById, SOPA_SIZE } from "../../core/sopa.js";
+import { pathCells, directionById } from "../../core/sopa.js";
+import { LIVE_BOARD_SIZE } from "../../core/sopa-live-setup.js";
 import { MAX_ROUNDS_PER_ROOM } from "../lobby/paths.js";
 
 export const ROUND_SCHEMA = "jla.live.round.v1";
@@ -10,8 +11,8 @@ export const ROUND_MIN_DURATION_MS = 10_000;
 export const ROUND_MAX_DURATION_MS = 600_000;
 
 function validPoint(point) {
-  return Number.isInteger(point?.row) && point.row >= 0 && point.row < SOPA_SIZE
-    && Number.isInteger(point?.col) && point.col >= 0 && point.col < SOPA_SIZE;
+  return Number.isInteger(point?.row) && point.row >= 0 && point.row < LIVE_BOARD_SIZE
+    && Number.isInteger(point?.col) && point.col >= 0 && point.col < LIVE_BOARD_SIZE;
 }
 
 /** Straight, bounded endpoint selection; reverse orientation remains distinct. */
@@ -24,15 +25,15 @@ export function selectionKey(start, end) {
   return `r${start.row}c${start.col}-r${end.row}c${end.col}`;
 }
 
-/** Clave de selección tal como la valida el servidor: dos coordenadas dentro de 20x20. */
-const ANSWER_KEY_PATTERN = /^r([0-9]|1[0-9])c([0-9]|1[0-9])-r([0-9]|1[0-9])c([0-9]|1[0-9])$/u;
+/** Clave de selección tal como la valida el servidor: dos coordenadas dentro de 12x12. */
+const ANSWER_KEY_PATTERN = /^r([0-9]|1[01])c([0-9]|1[01])-r([0-9]|1[01])c([0-9]|1[01])$/u;
 
 /**
  * Celdas de una solución revelada (S15): sólo las de esa palabra, en orden. La clave usa el
  * mismo formato que ya valida el servidor (`rXcY-rXcY`) y sólo admite líneas rectas, así que
  * una revelación publicada nunca puede marcar el tablero entero ni otra palabra.
  */
-export function answerCells(answerKey, size = SOPA_SIZE) {
+export function answerCells(answerKey, size = LIVE_BOARD_SIZE) {
 	if (typeof answerKey !== "string") return null;
 	const match = ANSWER_KEY_PATTERN.exec(answerKey);
 	if (!match) return null;
@@ -75,25 +76,25 @@ export function prepareRound({ board, wordId, durationMs = ROUND_DEFAULT_DURATIO
   if (!Number.isInteger(durationMs) || durationMs < ROUND_MIN_DURATION_MS || durationMs > ROUND_MAX_DURATION_MS || durationMs % 1000 !== 0) {
     return { ok: false, error: "La duración debe ser de 10 a 600 segundos enteros." };
   }
-  if (board?.size !== SOPA_SIZE || typeof board.grid !== "string" || !/^[A-Z]{400}$/.test(board.grid)) {
+  if (board?.size !== LIVE_BOARD_SIZE || typeof board.grid !== "string" || !/^[A-Z]{144}$/.test(board.grid)) {
     return { ok: false, error: "El tablero aprobado no es válido." };
   }
   const placement = Object.values(board.placements ?? {}).find((item) => item?.wordId === wordId);
   const word = placement?.normalized;
   const direction = directionById(placement?.direction);
-  if (!direction || typeof word !== "string" || !/^[A-Z]{2,20}$/.test(word) || !validPoint(placement.start)) {
+  if (!direction || typeof word !== "string" || !/^[A-Z]{2,12}$/.test(word) || !validPoint(placement.start)) {
     return { ok: false, error: "Elegí una palabra válida del tablero aprobado." };
   }
-  const cells = pathCells({ size: SOPA_SIZE, start: placement.start, directionId: direction.id, length: word.length });
+  const cells = pathCells({ size: LIVE_BOARD_SIZE, start: placement.start, directionId: direction.id, length: word.length });
   if (!cells || cells.map((index) => board.grid[index]).join("") !== word) {
     return { ok: false, error: "La ubicación de la palabra no coincide con el tablero aprobado." };
   }
   const last = cells.at(-1);
-  const end = { row: Math.floor(last / SOPA_SIZE), col: last % SOPA_SIZE };
+  const end = { row: Math.floor(last / LIVE_BOARD_SIZE), col: last % LIVE_BOARD_SIZE };
   const keys = [...new Set([selectionKey(placement.start, end), selectionKey(end, placement.start)])];
   return {
     ok: true,
-    public: { schema: ROUND_SCHEMA, grid: board.grid, size: SOPA_SIZE, target: word, durationMs },
+    public: { schema: ROUND_SCHEMA, grid: board.grid, size: LIVE_BOARD_SIZE, target: word, durationMs },
     // `cells` son las celdas de la palabra en orden: la pista de mitad de ronda sólo puede
     // publicar celdas de esta lista privada (las reglas del servidor la comparan una a una).
     private: { answerKeys: keys, cells },

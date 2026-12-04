@@ -206,7 +206,7 @@ test("una celda que no es de la palabra se rechaza", async (t) => {
 	await openRound(host, roomId, round);
 	await passHalfTime(roomId, { durationMs: 30_000, elapsedMs: 16_000 });
 	const cells = wordCells(round);
-	const outsider = Array.from({ length: 400 }, (_, index) => index).find((index) => !cells.includes(index));
+	const outsider = Array.from({ length: 144 }, (_, index) => index).find((index) => !cells.includes(index));
 	assert.equal(typeof outsider, "number");
 	const before = snapshotHash(await ownerGet(`rooms/${roomId}`));
 	await denied(() => host.update(hintUpdate(roomId, [outsider])), "una celda ajena a la palabra");

@@ -29,7 +29,7 @@ try{
    assert.doesNotMatch(frozen,/aprobado y guardado/u,'failed persistence must not claim saved');
    assert.match(frozen,/aprobado solo en esta pantalla/u); assert.match(frozen,/se pierde al recargar/u);
    const grid=await page.locator('.live-setup__grid .sopa-grid__cell').allTextContents();
-   assert.equal(grid.length,400);
+   assert.equal(grid.length,144);
    await page.getByRole('button',{name:/Variante 1/u}).click();
    assert.match(await page.locator('.live-setup__frozen').textContent(),/aprobado y guardado/u);
    assert.equal(await page.locator('.live-setup__status').textContent(),'Guardado en este navegador.');
@@ -40,7 +40,7 @@ try{
    assert.equal(await raw(page),stored);assert.equal(await page.getByLabel('Palabra 1',{exact:true}).inputValue(),'AMOR');
    assert.deepEqual(await page.locator('.live-setup__grid .sopa-grid__cell').allTextContents(),grid);
    assert.match(await page.locator('.live-setup__frozen').textContent(),/aprobado y guardado/u);
-   console.log('observed recovery: successful selection write; exact stored bytes and 400-cell board survive reload');
+   console.log('observed recovery: successful selection write; exact stored bytes and 144-cell board survive reload');
 
   }finally{await context.close();}
  });

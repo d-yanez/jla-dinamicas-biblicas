@@ -7,10 +7,9 @@
 // board. Nothing here creates a room, an account or a network connection.
 
 import { createId } from "./ids.js";
-import { MAX_WORD_LENGTH, normalizeWord } from "./letters.js";
+import { normalizeWord } from "./letters.js";
 import {
 	DIRECTIONS,
-	SOPA_SIZE,
 	SOPA_WORD_COUNT,
 	generateVariant,
 	variantCoversWords,
@@ -20,18 +19,28 @@ import {
 export const LIVE_SETUP_VERSION = 1;
 export const PREVIEW_COUNT = 3;
 
-/** The mockup words, all replaceable. Accents are kept for display and folded for the grid. */
+/**
+ * S19: tamaño del tablero **en vivo**. La sopa clásica sigue con su 20 × 20 propio
+ * (`SOPA_SIZE` en `core/sopa.js`); acá se usa una constante propia para que la versión
+ * clásica no cambie. El servidor repite estos números en `firebase/live/database.rules.json`
+ * (tamaño 12, cuadrícula de 144 letras, celdas 0..143).
+ */
+export const LIVE_BOARD_SIZE = 12;
+/** S19: una palabra tiene que entrar en una fila o columna del tablero en vivo. */
+export const LIVE_MAX_WORD_LENGTH = LIVE_BOARD_SIZE;
+
+/** Las diez palabras del tablero en vivo (S20, en este orden). Se pueden reemplazar. */
 export const DEFAULT_LIVE_WORDS = Object.freeze([
-	"FE",
-	"CRUZ",
-	"PODER",
-	"CRISTO",
+	"LUCAS",
+	"ISAIAS",
 	"GRACIA",
-	"PECADO",
-	"JUSTICIA",
-	"EVANGELIO",
-	"SALVACIÓN",
-	"RECONCILIACIÓN",
+	"JUICIO",
+	"URGENCIA",
+	"COMA",
+	"PREDICAR",
+	"MENSAJE",
+	"TIEMPO",
+	"PAUSA",
 ]);
 
 export const DEFAULT_DIFFICULTY = "facil";
@@ -129,8 +138,8 @@ export function validateLiveWords(words) {
 			errors.push({ index, message: `La palabra ${index + 1} está vacía.` });
 			return;
 		}
-		if (trimmed.length > MAX_WORD_LENGTH) {
-			errors.push({ index, message: `La palabra ${index + 1} supera las ${MAX_WORD_LENGTH} letras.` });
+		if (trimmed.length > LIVE_MAX_WORD_LENGTH) {
+			errors.push({ index, message: `La palabra ${index + 1} supera las ${LIVE_MAX_WORD_LENGTH} letras.` });
 			return;
 		}
 		const normalized = normalizeWord(text);
@@ -208,7 +217,7 @@ export function generateLivePreviews(state, options = {}) {
 	const previews = [];
 	const grids = new Set();
 	for (let index = 0; index < PREVIEW_COUNT; index += 1) {
-		const result = generate({ words, seed: seedFactory(index), directions: directions.map((direction) => direction.id) });
+		const result = generate({ words, seed: seedFactory(index), size: LIVE_BOARD_SIZE, directions: directions.map((direction) => direction.id) });
 		if (!result?.ok || !result.variant) {
 			return { ok: false, error: result?.error ?? "No se pudo generar la variante." };
 		}
@@ -226,14 +235,14 @@ export function generateLivePreviews(state, options = {}) {
 
 /**
  * A preview is trustworthy only as a complete artefact for the current words and the
- * chosen level: 20×20, ten placements, current word ids, exact coverage, verified grid
+ * chosen level: 12×12, ten placements, current word ids, exact coverage, verified grid
  * and only the allowed directions. Anything else is dropped, never partially repaired.
  */
 function isPreviewArtifact(variant, words, difficultyId) {
 	if (typeof variant !== "object" || variant === null) return false;
 	if (typeof variant.id !== "string" || variant.id.length === 0) return false;
 	if (typeof variant.seed !== "string" || variant.seed.length === 0) return false;
-	if (variant.size !== SOPA_SIZE) return false;
+	if (variant.size !== LIVE_BOARD_SIZE) return false;
 	if (!Array.isArray(variant.placements) || variant.placements.length !== SOPA_WORD_COUNT) return false;
 	if (!verifyVariant(variant).ok) return false;
 	const directions = directionsForDifficulty(difficultyId);
@@ -272,7 +281,7 @@ export function approveLivePreview(state, variantId) {
 export function serializeLiveSetup(state) {
 	return {
 		version: LIVE_SETUP_VERSION,
-		size: SOPA_SIZE,
+		size: LIVE_BOARD_SIZE,
 		wordCount: SOPA_WORD_COUNT,
 		difficulty: state.difficulty,
 		words: state.words.map((word) => ({ id: word.id, text: typeof word.text === "string" ? word.text : "" })),
@@ -299,8 +308,17 @@ export function restoreLiveSetup(value) {
 	if (value.version !== LIVE_SETUP_VERSION) {
 		return fail(`La configuración guardada usa una versión desconocida (${JSON.stringify(value.version)}).`);
 	}
-	if (value.size !== undefined && value.size !== SOPA_SIZE) {
-		return fail(`La configuración guardada no es de ${SOPA_SIZE} × ${SOPA_SIZE}.`);
+	// S19: un tablero guardado con el tamaño anterior no se rompe ni se publica: se lee, se
+	// avisa y queda pendiente de volver a aprobar. Las palabras escritas no se pierden.
+	const storedSize = value.size;
+	const staleBoardSize = typeof storedSize === "number" && storedSize !== LIVE_BOARD_SIZE;
+	if (staleBoardSize && !Number.isInteger(storedSize)) {
+		return fail(`La configuración guardada no es de ${LIVE_BOARD_SIZE} × ${LIVE_BOARD_SIZE}.`);
+	}
+	if (staleBoardSize) {
+		warnings.push(
+			`La configuración guardada era de ${storedSize} × ${storedSize} y el tablero en vivo ahora es de ${LIVE_BOARD_SIZE} × ${LIVE_BOARD_SIZE}: se descartaron las variantes y la aprobación. Generá y aprobá el tablero de nuevo.`,
+		);
 	}
 	if (value.wordCount !== undefined && value.wordCount !== SOPA_WORD_COUNT) {
 		return fail(`La configuración guardada no tiene ${SOPA_WORD_COUNT} palabras.`);
@@ -333,10 +351,10 @@ export function restoreLiveSetup(value) {
 	const wordValidation = validateLiveWords(words);
 	const rawPreviews = Array.isArray(value.previews) ? value.previews : [];
 	let previews = [];
-	if (rawPreviews.length > 0) {
+	if (!staleBoardSize && rawPreviews.length > 0) {
 		if (!wordValidation.ok) {
 			warnings.push(
-				"Las palabras guardadas no son válidas (vacías, con signos, de más de 20 letras o repetidas): se descartaron las variantes y la aprobación. Los textos escritos se conservan para corregirlos.",
+				`Las palabras guardadas no son válidas (vacías, con signos, de más de ${LIVE_MAX_WORD_LENGTH} letras o repetidas): se descartaron las variantes y la aprobación. Los textos escritos se conservan para corregirlos.`,
 			);
 		} else {
 			const complete = rawPreviews.length === PREVIEW_COUNT;
@@ -356,12 +374,12 @@ export function restoreLiveSetup(value) {
 	const previewIds = new Set(previews.map((variant) => variant.id));
 	let selectedVariantId = typeof value.selectedVariantId === "string" ? value.selectedVariantId : "";
 	if (selectedVariantId.length > 0 && !previewIds.has(selectedVariantId)) {
-		warnings.push("La variante seleccionada guardada ya no estaba disponible.");
+		if (!staleBoardSize) warnings.push("La variante seleccionada guardada ya no estaba disponible.");
 		selectedVariantId = "";
 	}
 	let approvedVariantId = typeof value.approvedVariantId === "string" ? value.approvedVariantId : "";
 	if (approvedVariantId.length > 0 && !previewIds.has(approvedVariantId)) {
-		warnings.push("La variante aprobada guardada ya no corresponde a las palabras y el nivel actuales.");
+		if (!staleBoardSize) warnings.push("La variante aprobada guardada ya no corresponde a las palabras y el nivel actuales.");
 		approvedVariantId = "";
 	}
 	if (approvedVariantId.length > 0) selectedVariantId = approvedVariantId;

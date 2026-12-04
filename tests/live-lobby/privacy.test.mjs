@@ -57,7 +57,7 @@ test("el tablero privado lo lee sólo el anfitrión, nunca el jugador ni el espe
 	const viewer = await openViewer(t, roomId);
 
 	const board = await host.get(`rooms/${roomId}/board`);
-	assert.equal(board.size, 20);
+	assert.equal(board.size, 12, "S19: el tablero en vivo es de 12 × 12");
 	await assert.rejects(() => player.get(`rooms/${roomId}/board`), (error) => error.code === "PERMISSION_DENIED");
 	await assert.rejects(() => viewer.get(`rooms/${roomId}/board`), (error) => error.code === "PERMISSION_DENIED");
 	await assert.rejects(() => player.get(`rooms/${roomId}/board/placements`), (error) => error.code === "PERMISSION_DENIED");
@@ -87,7 +87,7 @@ test("el espectador lee lo público y no escribe nada de la sala", async (t) => 
 		["estado", () => viewer.update({ [`rooms/${roomId}/meta/status`]: "GAME_CANCELLED" })],
 		["candado", () => viewer.update({ [`rooms/${roomId}/meta/locked`]: true })],
 		["expulsión", () => viewer.update({ [`rooms/${roomId}/bans/otro/uid`]: "otro" })],
-		["tablero", () => viewer.update({ [`rooms/${roomId}/board/grid`]: "A".repeat(400) })],
+		["tablero", () => viewer.update({ [`rooms/${roomId}/board/grid`]: "A".repeat(144) })],
 		["espectador ajeno", () => viewer.update(buildViewerUpdate({ roomId, uid: "otro-uid", slot: 1 }))],
 	]) {
 		await assert.rejects(action, (error) => error.code === "PERMISSION_DENIED", label);

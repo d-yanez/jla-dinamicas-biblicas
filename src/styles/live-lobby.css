@@ -32,9 +32,16 @@
 .live-lobby--projector .live-lobby__glyph { font-size: 2rem; }
 .live-round { min-width: 0; }
 .live-round__setup { display: grid; gap: var(--space-2); max-width: 24rem; }
+/* S19: tablero en vivo de 12 × 12. El tamaño de celda por defecto se ajusta al ancho del
+   teléfono (nunca menos de 26 px) para que el tablero completo entre sin desplazamiento
+   horizontal; el control de zoom del jugador escribe `--live-cell` y manda sobre esto. */
 .live-round__viewport { width: 100%; max-width: 45rem; max-height: min(70vh, 42rem); overflow: auto; overscroll-behavior: contain; border: 1px solid var(--border); border-radius: var(--radius-sm); }
-.live-round__grid { display: grid; grid-template-columns: repeat(20, var(--live-cell, 32px)); width: max-content; user-select: none; touch-action: none; }
-.live-round__cell { appearance: none; width: var(--live-cell, 32px); height: var(--live-cell, 32px); min-width: 0; min-height: 0; border: 1px solid var(--border); border-radius: 0; background: var(--surface-raised); color: var(--on-surface); font: 700 clamp(.75rem, 3vw, 1rem) var(--font-mono); padding: 0; touch-action: none; }
+@media (max-width: 40rem) {
+	/* En el teléfono el tablero usa todo el ancho del panel: 12 celdas de ~26-30 px. */
+	.live-round__viewport { width: calc(100% + 2 * var(--space-4)); margin-inline: calc(-1 * var(--space-4)); }
+}
+.live-round__grid { --live-cell-fit: clamp(26px, calc((100vw - 2.5rem) / 12), 40px); display: grid; grid-template-columns: repeat(12, var(--live-cell, var(--live-cell-fit))); width: max-content; user-select: none; touch-action: none; }
+.live-round__cell { appearance: none; width: var(--live-cell, var(--live-cell-fit)); height: var(--live-cell, var(--live-cell-fit)); min-width: 0; min-height: 0; border: 1px solid var(--border); border-radius: 0; background: var(--surface-raised); color: var(--on-surface); font: 700 clamp(.75rem, 3vw, 1rem) var(--font-mono); padding: 0; touch-action: none; }
 .live-round__cell[aria-pressed=true] { background: var(--accent); outline: 2px solid var(--surface-brand); outline-offset: -2px; }
 .live-round__cell:focus-visible { outline: 3px solid var(--surface-brand); z-index: 1; }
 .live-round [data-round-target], .live-round [data-round-timer] { font-weight: 750; }

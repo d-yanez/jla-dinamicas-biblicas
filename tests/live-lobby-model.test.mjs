@@ -673,19 +673,46 @@ test("crear sala escribe sala, tablero y código con hojas exactas y reciprocida
 	assert.equal("rooms/room-0001/board" in update, false);
 });
 
-test("el tablero publicado es el aprobado: 20×20, diez ubicaciones y sin propuestas", () => {
+test("el tablero publicado es el aprobado: 12×12, diez ubicaciones y sin propuestas", () => {
 	const setup = approvedSetup();
 	const prepared = prepareBoardArtifact(setup);
 	assert.equal(prepared.ok, true);
-	assert.equal(prepared.board.size, 20);
+	assert.equal(prepared.board.size, 12, "S19: el tablero en vivo es de 12 × 12");
 	assert.equal(prepared.board.wordCount, 10);
-	assert.match(prepared.board.grid, /^[A-Z]{400}$/u);
+	assert.match(prepared.board.grid, /^[A-Z]{144}$/u);
 	assert.equal(Object.keys(prepared.board.placements).length, 10);
 	assert.deepEqual(
 		Object.values(prepared.board.placements).map((placement) => placement.wordId).sort(),
 		setup.words.map((word) => word.id).sort(),
 	);
 	assert.equal("previews" in prepared.board, false);
+});
+
+test("las reglas del servidor exigen un tablero de 12 × 12 con 144 celdas", async () => {
+	const { readFileSync } = await import("node:fs");
+	const source = readFileSync(new URL("../firebase/live/database.rules.json", import.meta.url), "utf8");
+	const rules = JSON.parse(source).rules;
+	const board = rules.rooms["$roomId"].board;
+	assert.match(board.size[".write"], /newData\.val\(\) === 12/u, "S19: el tamaño publicado es 12");
+	assert.equal(/=== 20/u.test(source), false, "ninguna regla sigue pidiendo 20");
+	assert.match(board.grid[".write"], /\^\[A-Z\]\{144\}\$/u, "la cuadrícula tiene 144 letras");
+	assert.equal(/\{400\}/u.test(source), false, "ninguna regla sigue pidiendo 400 letras");
+	const placement = board.placements["$index"][".validate"];
+	assert.match(placement, /child\('row'\)\.val\(\) <= 11/u, "la fila del inicio entra en 12");
+	assert.match(placement, /child\('col'\)\.val\(\) <= 11/u, "la columna del inicio entra en 12");
+	assert.match(placement, /child\('normalized'\)\.val\(\)\.matches\(\/\^\[A-Z\]\{1,12\}\$\//u, "S19: una palabra mide hasta 12 letras");
+	const round = rules.rooms["$roomId"].round;
+	assert.match(round.public[".validate"], /newData\.child\('size'\)\.val\(\) === 12/u, "la ronda anuncia 12");
+	assert.match(round.public[".validate"], /child\('target'\)\.val\(\)\.matches\(\/\^\[A-Z\]\{2,12\}\$\//u, "la palabra anunciada mide hasta 12");
+	assert.match(round.public.size[".write"], /newData\.val\(\) === 12/u);
+	assert.match(round.public.target[".write"], /\^\[A-Z\]\{2,12\}\$/u);
+	assert.match(round.private["$cell"][".write"], /newData\.val\(\) <= 143/u, "las celdas privadas van de 0 a 143");
+	const answerPattern = /\^r\(\[0-9\]\|1\[01\]\)c\(\[0-9\]\|1\[01\]\)-r\(\[0-9\]\|1\[01\]\)c\(\[0-9\]\|1\[01\]\)\$/u;
+	assert.match(round.private[".validate"], answerPattern, "las claves de solución quedan dentro de 12");
+	assert.match(round.attempts["$uid"][".validate"], answerPattern, "un intento no puede nombrar filas o columnas de 20");
+	assert.match(round.attempts["$uid"].answerKey[".write"], answerPattern, "la hoja del intento también queda dentro de 12");
+	assert.match(round.receipts["$uid"].answerKey[".write"], answerPattern, "un comprobante tampoco");
+	assert.equal(/r\(\[0-9\]\|1\[0-9\]\)c/u.test(source), false, "ninguna clave de coordenadas admite filas o columnas 12..19");
 });
 
 test("sin aprobación o con la aprobación vencida no hay tablero que publicar", () => {
@@ -1452,22 +1479,22 @@ test("la pista es un payload de dos hojas con el reloj del servidor y celdas pri
 	assert.throws(() => buildHintUpdate({ roomId: "sala/mala", cells: [1] }), TypeError);
 
 	// La apertura escribe las celdas privadas de la palabra en la misma escritura que la solución.
-	const letters = Array(400).fill("X");
-	for (const [offset, letter] of [..."CRUZ"].entries()) letters[3 + offset * 20] = letter;
+	const letters = Array(144).fill("X");
+	for (const [offset, letter] of [..."CRUZ"].entries()) letters[3 + offset * 12] = letter;
 	const round = prepareRound({
-		board: { size: 20, grid: letters.join(""), placements: { 0: { wordId: "w1", normalized: "CRUZ", direction: "down", start: { row: 0, col: 3 } } } },
+		board: { size: 12, grid: letters.join(""), placements: { 0: { wordId: "w1", normalized: "CRUZ", direction: "down", start: { row: 0, col: 3 } } } },
 		wordId: "w1",
 		durationMs: 30_000,
 	});
 	assert.equal(round.ok, true);
 	const opening = buildRoundOpenUpdate({ roomId, round });
-	assert.deepEqual(round.private.cells, [3, 23, 43, 63], "las celdas privadas van en orden de la palabra");
+	assert.deepEqual(round.private.cells, [3, 15, 27, 39], "las celdas privadas van en orden de la palabra");
 	for (const [index, cell] of round.private.cells.entries()) {
 		assert.equal(opening[roundPrivateCellPath(roomId, index)], cell, `la celda privada ${index} viaja en la apertura`);
 	}
 	assert.equal(opening[roundPrivatePath(roomId, "answer0")], round.private.answerKeys[0]);
 	const hint = hintCells({ cells: round.private.cells, random: () => 0 });
-	assert.deepEqual(hint, [3, 43], "la pista sale de esas celdas privadas");
+	assert.deepEqual(hint, [3, 27], "la pista sale de esas celdas privadas");
 	for (const cell of hint) assert.equal(round.private.cells.includes(cell), true);
 });
 
@@ -1498,7 +1525,7 @@ test("las reglas publican la pista a mitad de ronda, sólo con celdas privadas y
 	assert.match(hint.cell1[".write"], /newData\.val\(\) !== newData\.parent\(\)\.child\('cell0'\)\.val\(\)/u, "las dos celdas son distintas");
 	assert.equal((hint.cell0[".write"].match(/private'\)\.child\('cell/gu) ?? []).length, 20, "veinte celdas privadas posibles");
 	assert.match(round.private["$cell"][".write"], /\$cell\.matches\(\/\^cell\(\[0-9\]\|1\[0-9\]\)\$\//u, "sólo hojas cellN en lo privado");
-	assert.match(round.private["$cell"][".write"], /newData\.val\(\) <= 399/u, "una celda del tablero 20x20");
+	assert.match(round.private["$cell"][".write"], /newData\.val\(\) <= 143/u, "una celda del tablero 12x12");
 	assert.match(round.private["$cell"][".write"], /meta'\)\.child\('locked'\)\.val\(\) === true/u, "sólo al abrir la ronda");
 	assert.match(round.private["$cell"][".write"], /!root\.child\('rooms'\)\.child\(\$roomId\)\.child\('round'\)\.exists\(\)/u, "antes de abrir no hay celdas");
 });

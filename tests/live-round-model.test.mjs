@@ -2,12 +2,12 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { answerCells, hintCells, prepareRound, selectionKey, scoreReceipt } from "../src/live/round/model.js";
 
-const letters = Array(400).fill("A");
+const letters = Array(144).fill("A");
 letters[1] = "F";
 letters[0] = "E";
-for (const [offset, letter] of [..."CRUZ"].entries()) letters[2 * 20 + 3 + offset * 20] = letter;
+for (const [offset, letter] of [..."CRUZ"].entries()) letters[2 * 12 + 3 + offset * 12] = letter;
 const board = {
-  size: 20,
+  size: 12,
   grid: letters.join(""),
   placements: {
     0: { wordId: "target", normalized: "FE", start: { row: 0, col: 1 }, direction: "left" },
@@ -18,7 +18,7 @@ const board = {
 test("announced target keeps solutions private and freezes the approved grid", () => {
   const prepared = prepareRound({ board, wordId: "target", durationMs: 60_000 });
   assert.equal(prepared.ok, true);
-  assert.deepEqual(prepared.public, { schema: "jla.live.round.v1", grid: board.grid, size: 20, target: "FE", durationMs: 60_000 });
+  assert.deepEqual(prepared.public, { schema: "jla.live.round.v1", grid: board.grid, size: 12, target: "FE", durationMs: 60_000 });
   assert.deepEqual(prepared.private.answerKeys, ["r0c1-r0c0", "r0c0-r0c1"]);
   assert.equal(JSON.stringify(prepared.public).includes("placements"), false);
   assert.equal(JSON.stringify(prepared.public).includes("wordId"), false);
@@ -37,12 +37,14 @@ test("invalid target or duration is rejected without a publishable payload", () 
   assert.equal(oneLetter.public, undefined);
 });
 
-test("selection accepts straight and reversed endpoints only within 20×20", () => {
+test("selection accepts straight and reversed endpoints only within 12×12", () => {
   assert.equal(selectionKey({ row: 0, col: 1 }, { row: 0, col: 0 }), "r0c1-r0c0");
   assert.equal(selectionKey({ row: 0, col: 0 }, { row: 0, col: 1 }), "r0c0-r0c1");
   assert.equal(selectionKey({ row: 1, col: 1 }, { row: 3, col: 3 }), "r1c1-r3c3");
   assert.equal(selectionKey({ row: 1, col: 1 }, { row: 3, col: 2 }), null);
   assert.equal(selectionKey({ row: -1, col: 1 }, { row: 0, col: 0 }), null);
+  assert.equal(selectionKey({ row: 0, col: 0 }, { row: 0, col: 12 }), null, "la columna 12 ya está fuera del tablero");
+  assert.equal(selectionKey({ row: 0, col: 0 }, { row: 11, col: 11 }), "r0c0-r11c11", "la esquina opuesta sí existe");
 });
 
 test("receipt derives bounded score from server time and immutable duration", () => {
@@ -94,9 +96,9 @@ test("la pista nunca marca celdas adyacentes ni la palabra entera", () => {
 test("la solución revelada son sólo las celdas de la palabra anunciada", async () => {
 	const { answerCells } = await import("../src/live/round/model.js");
 	// Tablero sintético: la palabra ocupa la primera fila y el resto es relleno.
-	const grid = "CRUZ" + "X".repeat(396);
+	const grid = "CRUZ" + "X".repeat(140);
 	const board = {
-		size: 20,
+		size: 12,
 		grid,
 		placements: { 0: { wordId: "w1", normalized: "CRUZ", direction: "right", start: { row: 0, col: 0 } } },
 	};
@@ -112,12 +114,24 @@ test("la solución revelada son sólo las celdas de la palabra anunciada", async
 	assert.notDeepEqual(orientations.get(prepared.private.answerKeys[0]), orientations.get(prepared.private.answerKeys[1]), "cada orientación conserva su orden");
 	assert.equal(answerCells(prepared.private.answerKeys[0]).includes(4), false, "no marca celdas de otras palabras");
 	assert.deepEqual(answerCells("r0c3-r0c0"), [3, 2, 1, 0], "la orientación inversa se conserva");
-	assert.deepEqual(answerCells("r0c0-r3c3"), [0, 21, 42, 63], "las diagonales también valen");
+	assert.deepEqual(answerCells("r0c0-r3c3"), [0, 13, 26, 39], "las diagonales también valen");
 	assert.equal(answerCells("r0c0-r2c3"), null, "una línea torcida no es una solución");
 	assert.equal(answerCells("r0c0-r0c0"), null, "un punto no es una palabra");
-	assert.equal(answerCells("r0c0-r0c19").length, 20, "una palabra de veinte letras ocupa la fila completa");
+	assert.equal(answerCells("r0c0-r0c11").length, 12, "una palabra de doce letras ocupa la fila completa");
+	assert.equal(answerCells("r0c0-r0c12"), null, "la columna 12 no existe en el tablero de 12 × 12");
 	assert.equal(answerCells("no-es-clave"), null);
 	assert.equal(answerCells(undefined), null);
-	assert.deepEqual(answerCells("r19c19-r19c18"), [399, 398], "también se lee hacia atrás en el borde");
-	assert.deepEqual(answerCells("r19c18-r19c19"), [398, 399], "el borde inferior también se lee");
+	assert.deepEqual(answerCells("r11c11-r11c10"), [143, 142], "también se lee hacia atrás en el borde");
+	assert.deepEqual(answerCells("r11c10-r11c11"), [142, 143], "el borde inferior también se lee");
+	assert.equal(answerCells("r12c12-r12c13"), null, "la fila 12 está fuera del tablero");
+});
+
+test("un tablero de 20 × 20 ya no se anuncia como ronda del tablero en vivo", () => {
+  const old = { size: 20, grid: "A".repeat(400), placements: { 0: { wordId: "w1", normalized: "CRUZ", direction: "right", start: { row: 0, col: 0 } } } };
+  const prepared = prepareRound({ board: old, wordId: "w1", durationMs: 30_000 });
+  assert.equal(prepared.ok, false, "S19: la ronda exige 12 × 12");
+  assert.equal(prepared.public, undefined);
+  assert.equal(prepared.private, undefined);
+  const wrongGrid = prepareRound({ board: { ...board, grid: "A".repeat(400) }, wordId: "target", durationMs: 30_000 });
+  assert.equal(wrongGrid.ok, false, "144 letras son el único largo aceptado");
 });
