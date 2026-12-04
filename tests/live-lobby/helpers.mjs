@@ -20,7 +20,7 @@ export const AUTH_PORT = 9299;
 export const DATABASE_PORT = 9200;
 export const RULES_PATH = fileURLToPath(new URL("../../firebase/live/database.rules.json", import.meta.url));
 
-const ROOTS = ["rooms", "roomCodes", "codeAttempts", "codeClaims", "allowlist", "hostRooms"];
+const ROOTS = ["rooms", "roomCodes", "codeAttempts", "codeClaims", "allowlist", "hostRooms", "hostBoards"];
 
 function fail(message) {
 	throw new Error(`${message} Corré la suite con \`npm run test:live-lobby\`, que levanta los emuladores aislados.`);

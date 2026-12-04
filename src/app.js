@@ -331,7 +331,11 @@ async function buildMain(route) {
 			fetchPublishedActivity(state.db, "sopa"),
 			fetchPublishedActivity(state.db, "palabras"),
 		]);
-		return el("main", { class: "page", id: "contenido", tabindex: "-1" }, renderHome({ published: { sopa, palabras } }));
+		return el("main", { class: "page", id: "contenido", tabindex: "-1" }, renderHome({
+			published: { sopa, palabras },
+			// S24: el acceso directo usa la ruta del anfitrión con el modo que corresponda al host.
+			liveHref: toHash(liveAdminLaunchRoute(location.hostname)),
+		}));
 	}
 	if (route.name === "game") {
 		const published = await fetchPublishedActivity(state.db, route.params.game);

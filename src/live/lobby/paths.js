@@ -16,6 +16,7 @@ export const LIVE_SCHEMA = Object.freeze({
 	presence: "jla.live.presence.v1",
 	ban: "jla.live.ban.v1",
 	roundArchive: "jla.live.round-archive.v1",
+	hostBoard: "jla.live.host-board.v1",
 });
 
 /** Fixed admission table: thirty player seats, numbered 0..29. */
@@ -342,6 +343,21 @@ export function hostRoomPath(hostUid, roomId) {
 	return `${hostRoomsPath(hostUid)}/${required(roomId, ROOM_ID_PATTERN, "la sala")}`;
 }
 
+/**
+ * Último tablero aprobado del anfitrión (S23-S24): `hostBoards/<uid>`. Un solo registro por
+ * cuenta, unos pocos KB, que se sobrescribe en cada aprobación y sobrevive al fin de partida
+ * (S12: es el único dato de juego persistente además de `allowlist`). Sólo lo lee y escribe
+ * el anfitrión Google de la lista blanca dueño de ese UID; lo decide el servidor.
+ */
+export function hostBoardsPath(hostUid) {
+	return `hostBoards/${required(hostUid, UID_PATTERN, "el anfitrión")}`;
+}
+
+export function hostBoardPath(hostUid, field) {
+	const base = hostBoardsPath(hostUid);
+	return field === undefined ? base : `${base}/${required(field, /^[A-Za-z]{2,16}$/u, "el campo del tablero guardado")}`;
+}
+
 /** Field lists are shared by the payload builders and the tests. */
 export const ROOM_FIELDS = Object.freeze(["schema", "roomId", "code", "title", "hostUid", "createdAt", "ttlMs", "status", "locked", "capacity"]);
 export const BOARD_FIELDS = Object.freeze(["schema", "size", "wordCount", "difficulty", "seed", "grid", "placements"]);
@@ -353,3 +369,19 @@ export const PRESENCE_FIELDS = Object.freeze(["id", "at", "schema"]);
 export const BAN_FIELDS = Object.freeze(["uid", "at", "by", "schema"]);
 /** Hojas de la revelación: la ubicación de la palabra y la marca del servidor. */
 export const REVEAL_FIELDS = Object.freeze(["answer", "at"]);
+
+/**
+ * Registro del tablero guardado: el mismo artefacto validado de la sala (`schema`…`placements`),
+ * las palabras para el resumen y la marca de tiempo del servidor. El servidor repite la lista.
+ */
+export const HOST_BOARD_FIELDS = Object.freeze([
+	"schema",
+	"size",
+	"wordCount",
+	"difficulty",
+	"seed",
+	"grid",
+	"placements",
+	"words",
+	"updatedAt",
+]);

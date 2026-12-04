@@ -17,6 +17,7 @@ export {
 	validateTitle,
 } from "./alias.js";
 export { boardWordList, prepareBoardArtifact } from "./board.js";
+export { chooseHostBoard, createDefaultHostSetup, hostBoardSetup, hostBoardSummary } from "./host-board.js";
 export { buildDemoGoogleIdToken, createLiveClient, hostAllowlistMessage, resumeMembership } from "./client.js";
 export { CODE_DIGITS, createCodeCandidates, generateRoomCode } from "./codes.js";
 export {
@@ -51,6 +52,7 @@ export {
 	CODE_COLLISION_RETRIES,
 	CODE_FIELDS,
 	HOST_ROOM_SWEEP_LIMIT,
+	HOST_BOARD_FIELDS,
 	JOIN_ATTEMPTS,
 	LIVE_SCHEMA,
 	MAX_ROUNDS_PER_ROOM,
@@ -76,6 +78,8 @@ export {
 	connectionPath,
 	hostRoomPath,
 	hostRoomsPath,
+	hostBoardPath,
+	hostBoardsPath,
 	isCode,
 	isConnectionId,
 	isRoomId,
@@ -130,6 +134,7 @@ export {
 	buildCloseUpdate,
 	buildCodeAttemptUpdate,
 	buildHostRoomIndexUpdate,
+	buildHostBoardUpdate,
 	buildJoinUpdate,
 	buildKickUpdate,
 	buildLockUpdate,
@@ -144,7 +149,7 @@ export {
 	buildStaleCodeAttemptDeleteUpdate,
 	buildViewerUpdate,
 } from "./updates.js";
-export { RANKING_CSV_COLUMNS, buildCumulativeRanking, buildRankingCsv, normalizeRanking } from "./ranking.js";
+export { RANKING_CSV_COLUMNS, buildCumulativeRanking, buildRankingCsv, mergeLiveRound, normalizeRanking, ownReceiptEntry, receiptsByUid } from "./ranking.js";
 export { createJoinQrDataUrl, createJoinQrSvg, joinUrlFor, projectorUrlFor, readQrFromImageData } from "./qr.js";
 export { liveRoomLinks } from "./links.js";
 export { hostReadyMessage, lobbyCopy } from "./copy.js";

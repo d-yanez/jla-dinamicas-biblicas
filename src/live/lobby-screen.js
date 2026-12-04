@@ -4,6 +4,7 @@ import { toHash } from "../core/router.js";
 import {
 	createLiveClient, createJoinQrDataUrl, hostAllowlistMessage, hostReadyMessage, liveRoomLinks,
 	prepareBoardArtifact, resolveLiveMode, isRoomId, buildCumulativeRanking, buildRankingCsv, LIVE_ERROR,
+	chooseHostBoard, mergeLiveRound, ownReceiptEntry, receiptsByUid,
 } from "./lobby/index.js";
 import { HOST_SIGN_IN_TIMEOUT_MS, OPERATION_TIMEOUT_MS } from "./lobby/timeouts.js";
 
@@ -51,7 +52,10 @@ export function renderLobbyScreen({ role, params, setup }) {
 		liveConfig = resolveLiveMode({ mode: params.mode, hostname: location.hostname, origin: location.origin, basePath: pageBasePath() });
 	} catch (error) { modeError = error; }
 	const view = createLobbyView({ role, code: params.code, mode: liveConfig?.mode, audioBase: pageBasePath(), now: () => Date.now() + serverOffset, actions: {
-		authenticate: () => run(authenticate, { timeoutMs: HOST_SIGN_IN_TIMEOUT_MS }), create: (title) => run((alive) => create(title, alive)),
+		authenticate: () => run(authenticate, { timeoutMs: HOST_SIGN_IN_TIMEOUT_MS }), create: (title) => run(async (alive) => {
+			await create(title, alive);
+			if (alive()) view.say("Sala creada con el tablero aprobado. Compartí el código o el QR.");
+		}),
 		join: (input) => run((alive) => join(input, alive)),
 		startRound: (input) => run(async () => {
 			await client.startRound(room.roomId, input);
@@ -95,6 +99,20 @@ export function renderLobbyScreen({ role, params, setup }) {
 			showCumulative();
 		}),
 		lock: () => run(async () => { await client.setLocked(room.roomId, !snapshot?.locked); view.say("Se actualizó el ingreso a la sala."); }),
+		// S24: antes de la primera palabra se puede cambiar de tablero. La sala vacía se borra
+		// entera con el borrado de siempre y se abre el configurador; al volver, la sala se crea
+		// sola con el tablero nuevo (nunca queda una sala vacía huérfana).
+		changeBoard: () => run(async () => {
+			if (!room) return;
+			if (roundSnapshot || Object.keys(archives ?? {}).length > 0) {
+				throw new Error("Ya empezó la partida: no se puede cambiar el tablero.");
+			}
+			const current = room;
+			await client.deleteRoom({ roomId: current.roomId, code: current.code });
+			// La sala ya no existe: sus oyentes fallarían, así que esta vista termina acá.
+			terminal = true;
+			location.hash = toHash({ name: "sopaMultiplayer" });
+		}),
 		release: () => run(async () => {
 			const { released } = await client.releaseViewers(room.roomId);
 			view.say(released === 0
@@ -268,21 +286,15 @@ export function renderLobbyScreen({ role, params, setup }) {
 	}
 
 	/**
-	 * Rondas que cuenta el ranking acumulado. El anfitrión ve además la ronda viva (tiene sus
-	 * comprobantes); jugadores y pantalla ven las rondas ya archivadas, que es el ranking
-	 * parcial entre rondas que pide S13.
+	 * Rondas que cuenta el ranking acumulado: las archivadas más la ronda viva (L26). El anfitrión
+	 * ve los comprobantes de todos; el jugador sólo el propio, que es lo único que puede leer; la
+	 * pantalla pública no ve comprobantes y no suma a nadie.
 	 */
 	function cumulativeArchives() {
-		const merged = { ...(archives ?? {}) };
-		if (role === "admin" && roundSnapshot && receipts && typeof roundSnapshot.openedAt === "number") {
-			merged.live = {
-				target: roundSnapshot.target,
-				openedAt: roundSnapshot.openedAt,
-				durationMs: roundSnapshot.durationMs,
-				receipts: Object.fromEntries(Object.entries(receipts).map(([uid, receipt]) => [uid, receipt?.receivedAt])),
-			};
-		}
-		return merged;
+		let liveReceipts = null;
+		if (role === "admin") liveReceipts = receiptsByUid(receipts);
+		else if (role === "player") liveReceipts = ownReceiptEntry({ uid: client?.uid?.(), receipt: ownReceipt });
+		return mergeLiveRound({ archives, round: roundSnapshot, receipts: liveReceipts });
 	}
 
 	/** Ranking acumulado con posiciones de competencia: lo usan la pantalla y el CSV final. */
@@ -510,6 +522,52 @@ export function renderLobbyScreen({ role, params, setup }) {
 		if (role !== "admin" && !recovered) await refreshPresence();
 	}
 
+	const HOST_ROOM_MESSAGES = Object.freeze({
+		local: "Sala creada con el tablero aprobado en este navegador. Compartí el código o el QR.",
+		saved: "Sala creada con el tablero guardado en tu cuenta. Compartí el código o el QR.",
+		default: "Sala creada con las diez palabras por defecto en Fácil: podés cambiarlas cuando quieras. Compartí el código o el QR.",
+	});
+	const DEFAULT_HOST_TITLE = "Sopa de letras · JLA";
+
+	/**
+	 * S24: entrar como anfitrión termina con una sala lista. Si esta cuenta ya tiene una sala
+	 * activa se recupera (nunca se crea una segunda); si no, se usa su tablero —el aprobado en
+	 * este navegador, el guardado en su cuenta o las palabras de S20 en Fácil— y la sala se crea
+	 * sola. La aprobación local se guarda en la cuenta (S23) para poder jugar desde otro equipo.
+	 */
+	async function startHostSession(created, alive) {
+		const active = await created.findActiveHostRoom();
+		if (!alive()) return;
+		if (active) {
+			await activate({ roomId: active.roomId, code: active.code, recovered: true });
+			if (alive()) view.say("Administrador autorizado. Sala recuperada.");
+			return;
+		}
+		const choice = chooseHostBoard({ localSetup: setup, saved: await created.readHostBoard() });
+		if (!alive()) return;
+		if (!choice.ok) {
+			const approved = prepareBoardArtifact(setup).ok;
+			view.adminReady(approved);
+			view.say(`${choice.error} ${hostReadyMessage(created.config.mode)}`, true);
+			return;
+		}
+		let syncError = "";
+		if (choice.source !== "saved") {
+			// Best effort: la sala se crea igual si la cuenta no acepta el guardado.
+			try {
+				await created.saveHostBoard({ setup: choice.setup });
+			} catch (error) {
+				syncError = error?.message ?? "No se pudo guardar el tablero en tu cuenta.";
+			}
+			if (!alive()) return;
+		}
+		await create(DEFAULT_HOST_TITLE, alive, choice.setup);
+		if (!alive()) return;
+		view.hostBoardSummary(choice.summary);
+		const message = HOST_ROOM_MESSAGES[choice.source] ?? HOST_ROOM_MESSAGES.local;
+		view.say(syncError ? `${message} El tablero no se pudo guardar en tu cuenta: ${syncError}` : message, Boolean(syncError));
+	}
+
 	async function authenticate(alive) {
 		const created = await getClient();
 		if (!alive()) return;
@@ -530,19 +588,17 @@ export function renderLobbyScreen({ role, params, setup }) {
 			if (found.meta?.hostUid !== created.uid()) throw new Error("Esta sala pertenece a otro administrador.");
 			await activate({ roomId: found.roomId, code: params.code });
 			view.say("Administrador autorizado. Sala recuperada.");
-		} else {
-			const approved = prepareBoardArtifact(setup).ok;
-			view.adminReady(approved);
-			view.say(approved ? hostReadyMessage(created.config.mode) : "Primero configurá y aprobá un tablero en este navegador.", !approved);
+			return;
 		}
+		await startHostSession(created, alive);
 	}
 
-	async function create(title, alive) {
-		const created = await client.createRoom({ setup, title });
-		if (!alive()) return;
+	async function create(title, alive, boardSetup = setup) {
+		const created = await client.createRoom({ setup: boardSetup, title });
+		if (!alive()) return created;
 		history.replaceState(null, "", toHash({ name: "liveAdmin", params: { code: created.code, mode: params.mode } }));
 		await activate(created);
-		if (alive()) view.say("Sala creada con el tablero aprobado. Compartí el código o el QR.");
+		return created;
 	}
 
 	async function join(input, alive) {

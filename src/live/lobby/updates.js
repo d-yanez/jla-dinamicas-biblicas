@@ -6,14 +6,17 @@
 
 import { validateAlias, validateAvatar, validateTitle } from "./alias.js";
 import { validateCode } from "./alias.js";
+import { normalizeWord } from "../../core/letters.js";
 import { LIVE_BOARD_SIZE, LIVE_MAX_WORD_LENGTH } from "../../core/sopa-live-setup.js";
 import { answerCells } from "../round/model.js";
+import { prepareBoardArtifact } from "./board.js";
 import { isConnectionId, isRoundIndex, isRoomId, isSeat, isUid, isViewerSlot } from "./paths.js";
 import {
 	BAN_FIELDS,
 	BOARD_FIELDS,
 	CODE_FIELDS,
 	HINT_MAX_CELLS,
+	HOST_BOARD_FIELDS,
 	LIVE_SCHEMA,
 	MEMBER_FIELDS,
 	PRESENCE_FIELDS,
@@ -31,6 +34,7 @@ import {
 	codeClaimPath,
 	connectionPath,
 	hostRoomPath,
+	hostBoardsPath,
 	memberPath,
 	roomCodePath,
 	roomMetaPath,
@@ -110,6 +114,42 @@ export function buildRoomCreateUpdate({ roomId, code, title, hostUid, board }) {
 	// sala nueva, así que no existe un índice suelto ni escrito en nombre de otra sesión.
 	update[hostRoomPath(hostUid, roomId)] = true;
 	return update;
+}
+
+/**
+ * Último tablero aprobado del anfitrión (S23-S24): el mismo artefacto validado que viaja a
+ * `rooms/<id>/board` —se reutiliza `prepareBoardArtifact`, nunca un tablero sin aprobar—, más
+ * las diez palabras normalizadas y la dificultad para el resumen, y una marca de tiempo del
+ * servidor. Se escribe entero en `hostBoards/<uid>`: cada aprobación reemplaza el anterior.
+ */
+export function buildHostBoardUpdate({ uid, setup } = {}) {
+	requireUid(uid);
+	const prepared = prepareBoardArtifact(setup);
+	if (!prepared.ok) throw new TypeError(prepared.error);
+	const words = (Array.isArray(setup?.words) ? setup.words : []).map((word) => {
+		const normalized = normalizeWord(typeof word?.text === "string" ? word.text : "");
+		if (!normalized || normalized.length > LIVE_MAX_WORD_LENGTH) {
+			throw new TypeError("El tablero aprobado tiene una palabra inválida.");
+		}
+		return { id: String(word?.id ?? ""), text: normalized };
+	});
+	if (words.length === 0) throw new TypeError("El tablero aprobado no tiene palabras.");
+	const values = {
+		schema: LIVE_SCHEMA.hostBoard,
+		size: prepared.board.size,
+		wordCount: prepared.board.wordCount,
+		difficulty: prepared.board.difficulty,
+		seed: prepared.board.seed,
+		grid: prepared.board.grid,
+		placements: prepared.board.placements,
+		words,
+		updatedAt: SERVER_TIMESTAMP,
+	};
+	const record = {};
+	for (const field of HOST_BOARD_FIELDS) record[field] = values[field];
+	// El registro es una sola unidad: se escribe el nodo de la cuenta entero (nunca hojas
+	// sueltas), así una aprobación no puede dejar un tablero a medio reemplazar.
+	return { [hostBoardsPath(uid)]: record };
 }
 
 /** Índice del anfitrión suelto: alta (sólo con sala nueva) o baja del anfitrión dueño. */

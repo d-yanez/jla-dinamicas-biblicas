@@ -263,6 +263,14 @@ en la pantalla pública) y cada jugador ve su puesto y su puntaje. Corre **únic
 emuladores locales: no hay despliegue, conexión con Firebase real ni torneo. La versión clásica
 sigue igual.
 
+**Llegar y jugar (S24).** La portada tiene un acceso **Entrar a la sala en vivo**
+(`#/juego/sopa/admin`) que no cambia las tarjetas clásicas de Jugar. Después de **Entrar con
+Google**, si esa cuenta ya tiene una sala activa se recupera (nunca se crea una segunda) y, si
+no, la sala se crea sola con el tablero aprobado en este navegador, el guardado en la cuenta o
+las diez palabras de S20 en Fácil generadas al momento; en los tres casos aparecen el código, el
+QR y el resumen del tablero. Aprobar un tablero en el configurador también lo guarda en la cuenta
+(`hostBoards/<uid>`, ver «Los datos») en el siguiente ingreso del anfitrión.
+
 **Fin de partida sin datos que sobren (S12).** El botón **Terminar y borrar la partida** primero
 descarga el ranking final (`posicion,alias,puntaje`, CSV UTF-8 con BOM para Excel, con `'` delante
 de las celdas que empezarían con `=`, `+`, `-`, `@`, tabulación o retorno) y, sólo después de una
@@ -284,9 +292,12 @@ que una pantalla recargada —con un UID anónimo nuevo— no quede sin cupo.
    Ninguno modifica el proyecto real. Iniciá además un servidor estático sobre el repositorio,
    por ejemplo `python3 -m http.server 8080 --bind 127.0.0.1`.
 2. Abrí `http://127.0.0.1:8080/#/juego/sopa/multijugador`, prepará diez palabras, generá tres
-   variantes y aprobá una. Pulsá **Continuar: crear sala de prueba**, después **Entrar como
-   administrador de prueba** y finalmente **Crear sala con el tablero aprobado**. La sala usa
-   exactamente ese tablero; la cuenta demo debe estar autorizada.
+   variantes y aprobá una. Pulsá **Continuar: crear sala de prueba** y después **Entrar como
+   administrador de prueba**: la sala se crea sola con ese tablero y aparecen el código, el QR y
+   un resumen con la dificultad y las palabras. **Cambiar tablero** (sólo antes de la primera
+   ronda) borra la sala vacía y vuelve al configurador; al regresar, la sala se crea de nuevo con
+   el tablero nuevo. También se llega directo desde la portada con **Entrar a la sala en vivo**.
+   La cuenta demo debe estar autorizada.
 3. Copiá el enlace o QR de seis dígitos y abrilo en otro perfil/navegador **del mismo equipo**.
    Elegí alias y avatar. El administrador ve el roster y puede bloquear nuevos ingresos, expulsar,
    liberar pantallas públicas o terminar y borrar la partida (con descarga previa del ranking); el
@@ -495,7 +506,7 @@ se carga con `import()` dinámico sólo al crear el cliente.
 
 ### Modelo de datos (todo bajo hojas exactas)
 
-`allowlist/<uid>` · `hostRooms/<uid>/<roomId>` · `codeAttempts/<uid>` · `roomCodes/<code>` · `rooms/<roomId>/{meta,board,seats,members,viewerSlots,viewers,presence,bans}` · `rooms/<roomId>/round/{public,private,attempts,receipts}` (la ronda viva) · `rooms/<roomId>/rounds/<0..9>/{schema,target,openedAt,durationMs,receipts}` (las archivadas) · `rooms/<roomId>/usedWords/<PALABRA>`.
+`allowlist/<uid>` · `hostBoards/<uid>` · `hostRooms/<uid>/<roomId>` · `codeAttempts/<uid>` · `roomCodes/<code>` · `rooms/<roomId>/{meta,board,seats,members,viewerSlots,viewers,presence,bans}` · `rooms/<roomId>/round/{public,private,attempts,receipts}` (la ronda viva) · `rooms/<roomId>/rounds/<0..9>/{schema,target,openedAt,durationMs,receipts}` (las archivadas) · `rooms/<roomId>/usedWords/<PALABRA>`.
 Las reglas (`firebase/live/database.rules.json`) son la autoridad: sin `.write` en contenedores, sin
 campos inventados, con reciprocidad entre butaca y membresía (cada una exige el valor de la otra en
 la misma escritura) y entre el cupo de pantalla y el registro del espectador, y con el
@@ -515,6 +526,30 @@ cupos públicos y el descarte de intentos de código vencidos. Como en Realtime 
 de escritura en un padre concede también las escrituras hijas, el borrado de la sala exige
 `!newData.exists()`: el anfitrión sólo puede borrar hojas de **su propia** sala, nunca escribir
 datos nuevos en ella.
+
+### Tablero guardado del anfitrión (S23/S24, T6f)
+
+`hostBoards/<uid>` guarda el **último tablero aprobado** de esa cuenta: el mismo artefacto
+validado de 12 × 12 que viaja a `rooms/<roomId>/board` (cuadrícula de 144 letras, diez
+ubicaciones, semilla y dificultad), las diez palabras normalizadas y una marca de tiempo del
+servidor. Es **un solo registro por cuenta, de unos pocos KB**, y se reemplaza entero en cada
+aprobación.
+
+- **Quién**: sólo lo lee y lo escribe el anfitrión Google de la lista blanca cuyo UID coincide
+  con `$hostUid`. Jugadores, pantallas públicas, otros anfitriones y cuentas Google fuera de
+  `allowlist` reciben `PERMISSION_DENIED`; sin lectura del nodo raíz no se puede enumerar.
+- **Forma**: las reglas repiten los límites del tablero de la sala (12 × 12, 144 letras,
+  diez palabras de hasta 12 letras, índices `0`..`9`, fila/columna `0`..`11`), exigen
+  `updatedAt === now` (marca del servidor) y **prohíben campos extra** en cada palabra,
+  ubicación e inicio: no entra un registro más grande que el tablero.
+- **Borrado**: el anfitrión no puede borrarlo desde la aplicación y **el fin de partida no lo
+  toca**. Es el único dato de juego persistente además de `allowlist` (S12). Para eliminarlo,
+  la persona dueña del proyecto entra a la consola de Firebase → Realtime Database → Datos y
+  borra `hostBoards/<UID>`.
+- **Para qué**: quien aprobó un tablero puede entrar desde otra computadora y jugar sin volver
+  a configurarlo. Al entrar con Google la sala se crea sola con el tablero aprobado en este
+  navegador; si no hay, con el guardado en la cuenta; si tampoco hay, con las diez palabras de
+  S20 en Fácil generadas y aprobadas al momento.
 
 ### Modo público: encendido y publicado (T3/T7)
 
@@ -698,6 +733,10 @@ presencia y membresías al ingresar.
   que la partida se borra desde el navegador del anfitrión y el barrido de salas vencidas ocurre al
   crear una sala nueva. Si el anfitrión nunca vuelve a crear una sala, los datos de la partida
   anterior quedan guardados hasta que los borre o venzan (24 h de lectura para participantes).
+- **El tablero guardado sobrevive al fin de partida**: `hostBoards/<uid>` es el único dato de juego
+  persistente además de `allowlist` (unos pocos KB por cuenta, reemplazado en cada aprobación).
+  El fin de partida no lo borra: se elimina desde la consola de Firebase
+  (Realtime Database → Datos → borrar `hostBoards/<UID>`).
 - La expulsión banea **ese UID en esa sala**. Un UID anónimo nuevo no queda cubierto: no hay
   anti-evasión por identidad (se resolverá con el proveedor real y reglas de sesión).
 - La puerta del código es **por UID** (2 s entre intentos, 20 s de validez): reduce la adivinación,

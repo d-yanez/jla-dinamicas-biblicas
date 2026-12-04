@@ -52,7 +52,7 @@ function renderGameCard(game, { published }) {
 	);
 }
 
-export function renderHome({ published = { sopa: undefined, palabras: undefined } } = {}) {
+export function renderHome({ published = { sopa: undefined, palabras: undefined }, liveHref = "#/juego/sopa/admin" } = {}) {
 	return el(
 		"div",
 		{ class: "stack" },
@@ -72,6 +72,23 @@ export function renderHome({ published = { sopa: undefined, palabras: undefined 
 			{ class: "game-grid" },
 			renderGameCard("sopa", { published: Boolean(published.sopa) }),
 			renderGameCard("palabras", { published: Boolean(published.palabras) }),
+		),
+		// S24: un acceso directo a la sala en vivo, aparte de las tarjetas clásicas: entrar con
+		// Google, la sala queda lista con el último tablero y los jugadores entran por código.
+		el(
+			"section",
+			{ class: "panel stack", "aria-labelledby": "live-entry-title" },
+			el("h2", { class: "panel__title", id: "live-entry-title" }, "Sala en vivo"),
+			el(
+				"p",
+				{ class: "field__hint" },
+				"Para jugar con varios teléfonos: entrás con Google y la sala queda lista con tu último tablero. Los participantes entran con un código de seis dígitos.",
+			),
+			el(
+				"div",
+				{ class: "form-actions" },
+				el("a", { class: "btn btn--primary", href: liveHref, "data-live-entry": "" }, "Entrar a la sala en vivo"),
+			),
 		),
 	);
 }

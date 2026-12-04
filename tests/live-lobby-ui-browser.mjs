@@ -115,10 +115,18 @@ try {
 		assert.ok(expectedBoard);
 		await admin.locator("[data-live-launch]").click();
 		await admin.getByRole("button", { name: "Entrar como administrador de prueba" }).click();
-		await admin.getByRole("button", { name: "Crear sala con el tablero aprobado" }).click();
+		// S24: después de entrar con Google la sala se crea sola con el tablero aprobado: no hay
+		// un segundo toque para crearla ni una segunda sala mientras esta siga activa.
 		await admin.locator("[data-live-code]").waitFor({ state: "visible" });
 		code = (await admin.locator("[data-live-code]").innerText()).trim();
 		assert.match(code, /^[0-9]{6}$/u);
+		// S23: la aprobación del configurador quedó guardada en la cuenta del anfitrión.
+		const savedRecord = await fixtures.ownerGet(`hostBoards/${host.uid}`);
+		assert.equal(savedRecord.grid, expectedBoard.grid, "hostBoards guarda el tablero aprobado");
+		assert.equal(savedRecord.words.length, 10, "y sus diez palabras para el resumen");
+		assert.equal(typeof savedRecord.updatedAt, "number", "con marca de tiempo del servidor");
+		await admin.locator("[data-live-board-summary]").filter({ hasText: "PRIVADAPRUEB" }).waitFor();
+		assert.match(await admin.locator("[data-live-board-summary]").innerText(), /Fácil/u, "el resumen trae la dificultad");
 		// Correlation fixture read, not authorization evidence; the actual board read uses the authorized public SDK.
 		roomId = (await fixtures.ownerGet(`roomCodes/${code}`)).roomId;
 		const stored = await host.get(`rooms/${roomId}/board`);
@@ -274,6 +282,8 @@ try {
 		await ana.page.locator("[data-round-target]").filter({ hasText: chosen.normalized }).waitFor();
 		await admin.getByRole("button", { name: "Ingreso cerrado durante la ronda" }).waitFor();
 		assert.equal(await admin.getByRole("button", { name: "Ingreso cerrado durante la ronda" }).isDisabled(), true);
+		// S24: «Cambiar tablero» sólo existe antes de la primera ronda.
+		assert.equal(await admin.getByRole("button", { name: "Cambiar tablero", exact: true }).isDisabled(), true, "con una palabra jugada ya no se cambia el tablero");
 		await projector.page.locator("[data-round-target]").filter({ hasText: chosen.normalized }).waitFor();
 		assert.equal(await ana.page.locator("[data-round-cell]").count(), 144);
 		const firstRow = await ana.page.locator('[data-round-cell="0"]').boundingBox();
@@ -491,6 +501,9 @@ try {
 		await ana.page.locator(`[data-round-cell="${end.row * 12 + end.col}"]`).click();
 		await ana.page.locator("[data-round-feedback]").filter({ hasText: /puntos/u }).waitFor();
 		await admin.locator("[data-round-scores]").filter({ hasText: "Ana:" }).waitFor();
+		// L26: el acumulado del jugador incluye el puntaje ya acreditado de la ronda en curso.
+		const liveAccumulated = Number((await ana.page.locator("[data-round-accumulated]").innerText()).match(/Tu acumulado: ([0-9]+) puntos/u)[1]);
+		assert.ok(liveAccumulated > firstRoundScore, `el acumulado incluye la ronda viva (${firstRoundScore} → ${liveAccumulated})`);
 
 		// Se archiva también la segunda palabra: el acumulado ya es el total de la partida.
 		await admin.getByRole("button", { name: "Terminar la ronda ahora", exact: true }).click();
@@ -614,6 +627,105 @@ try {
 		await admin.goto(`${origin}/#/juego/sopa`);
 		await admin.locator("main#contenido").waitFor();
 		assert.equal(await admin.locator(".live-lobby").count(), 0);
+	});
+	// S24/S23: un navegador nuevo (sin tablero local) entra con Google y recibe la sala sola,
+	// con el tablero que quedó guardado en la cuenta del anfitrión.
+	let fresh;
+	let savedRoomCode;
+	await step("un navegador nuevo sin tablero local recibe la sala automática desde la cuenta", async () => {
+		fresh = await newPage();
+		await fresh.page.goto(`${origin}/#/juego/sopa/admin?modo=emulador`);
+		assert.equal(await fresh.page.evaluate(() => localStorage.getItem("jla.v2.sopa.liveSetup")), null, "este navegador no tiene tablero local");
+		await fresh.page.getByRole("button", { name: "Entrar como administrador de prueba" }).click();
+		await fresh.page.locator("[data-live-code]").waitFor({ state: "visible" });
+		savedRoomCode = (await fresh.page.locator("[data-live-code]").innerText()).trim();
+		assert.match(savedRoomCode, /^[0-9]{6}$/u, "el código aparece solo después de entrar");
+		await fresh.page.locator("[data-live-qr]").waitFor({ state: "visible" });
+		const summary = await fresh.page.locator("[data-live-board-summary]").innerText();
+		assert.match(summary, /Fácil/u, "el resumen dice la dificultad");
+		assert.match(summary, /PRIVADAPRUEB/u, "el resumen muestra las palabras del tablero guardado");
+		await fresh.page.screenshot({ path: "/tmp/jla-live-host-auto-room.png", fullPage: true });
+		await fresh.page.setViewportSize({ width: 1280, height: 900 });
+		await fresh.page.screenshot({ path: "/tmp/jla-live-host-auto-room-1280x900.png", fullPage: true });
+		// Nunca una segunda sala: la sesión del anfitrión tiene una sola sala activa.
+		assert.deepEqual(Object.keys(await fixtures.ownerGet(`hostRooms/${host.uid}`)), [
+			(await fixtures.ownerGet(`roomCodes/${savedRoomCode}`)).roomId,
+		]);
+	});
+	await step("una segunda sesión del anfitrión recupera la sala activa en vez de crear otra", async () => {
+		const second = await newPage();
+		await second.page.goto(`${origin}/#/juego/sopa/admin?modo=emulador`);
+		await second.page.getByRole("button", { name: "Entrar como administrador de prueba" }).click();
+		await second.page.getByText("Administrador autorizado. Sala recuperada.", { exact: true }).waitFor();
+		assert.equal((await second.page.locator("[data-live-code]").innerText()).trim(), savedRoomCode, "reutiliza la sala activa");
+		assert.deepEqual(Object.keys(await fixtures.ownerGet(`hostRooms/${host.uid}`)), [
+			(await fixtures.ownerGet(`roomCodes/${savedRoomCode}`)).roomId,
+		]);
+	});
+	await step("«Cambiar tablero» borra la sala vacía y abre el configurador", async () => {
+		const oldRoomId = (await fixtures.ownerGet(`roomCodes/${savedRoomCode}`)).roomId;
+		const before = fixtures.snapshotHash(await fixtures.ownerGet(`hostBoards/${host.uid}`));
+		await fresh.page.getByRole("button", { name: "Cambiar tablero", exact: true }).click();
+		await fresh.page.getByRole("heading", { name: "Configurar tablero de sopa de letras" }).waitFor();
+		assert.equal(new URL(fresh.page.url()).hash, "#/juego/sopa/multijugador");
+		assert.equal(await fixtures.ownerGet(`rooms/${oldRoomId}`), null, "la sala vacía se borra entera");
+		assert.equal(await fixtures.ownerGet(`roomCodes/${savedRoomCode}`), null, "el código queda libre");
+		assert.equal(await fixtures.ownerGet(`hostRooms/${host.uid}/${oldRoomId}`), null, "el índice no queda huérfano");
+		assert.equal(fixtures.snapshotHash(await fixtures.ownerGet(`hostBoards/${host.uid}`)), before, "el tablero de la cuenta no se borra");
+	});
+	await step("volver del configurador crea una sala nueva con el tablero nuevo", async () => {
+		await fresh.page.getByRole("textbox", { name: "Palabra 2", exact: true }).fill("CAMBIADA");
+		await fresh.page.getByRole("button", { name: /Generar 3 variantes/u }).click();
+		await fresh.page.getByRole("button", { name: "Aprobar esta variante", exact: true }).click();
+		const newBoard = await fresh.page.evaluate(async () => {
+			const storage = await import("/src/core/sopa-live-storage.js");
+			const api = await import("/src/live/lobby/index.js");
+			return api.prepareBoardArtifact(storage.readStoredLiveSetup().state).board;
+		});
+		await fresh.page.locator("[data-live-launch]").click();
+		await fresh.page.getByRole("button", { name: "Entrar como administrador de prueba" }).click();
+		await fresh.page.locator("[data-live-code]").waitFor({ state: "visible" });
+		const newCode = (await fresh.page.locator("[data-live-code]").innerText()).trim();
+		assert.match(newCode, /^[0-9]{6}$/u);
+		assert.notEqual(newCode, savedRoomCode, "vuelve con una sala nueva y su propio código");
+		await fresh.page.locator("[data-live-board-summary]").filter({ hasText: "CAMBIADA" }).waitFor();
+		const newRoomId = (await fixtures.ownerGet(`roomCodes/${newCode}`)).roomId;
+		const stored = await host.get(`rooms/${newRoomId}/board`);
+		assert.equal(stored.grid, newBoard.grid, "la sala nueva usa el tablero recién aprobado");
+		assert.notEqual(stored.grid, expectedBoard.grid);
+		assert.equal((await fixtures.ownerGet(`hostBoards/${host.uid}`)).grid, newBoard.grid, "la cuenta guardó el tablero nuevo");
+		assert.equal(await fresh.page.getByRole("button", { name: "Cambiar tablero", exact: true }).isDisabled(), false, "antes de la primera ronda todavía se puede cambiar");
+	});
+	await step("un anfitrión sin nada guardado recibe el tablero por defecto de S20 en Fácil", async () => {
+		// Fixture: se borran la sala activa y el tablero de la cuenta (bypass del dueño) para
+		// representar la primera vez de un anfitrión recién autorizado.
+		const activeCode = (await fresh.page.locator("[data-live-code]").innerText()).trim();
+		const activeRoomId = (await fixtures.ownerGet(`roomCodes/${activeCode}`)).roomId;
+		await fixtures.ownerSet(`hostBoards/${host.uid}`, null);
+		await fixtures.ownerSet(`hostRooms/${host.uid}/${activeRoomId}`, null);
+		await fixtures.ownerSet(`roomCodes/${activeCode}`, null);
+		await fixtures.ownerSet(`rooms/${activeRoomId}`, null);
+		const first = await newPage();
+		await first.page.goto(`${origin}/#/juego/sopa/admin?modo=emulador`);
+		assert.equal(await first.page.evaluate(() => localStorage.getItem("jla.v2.sopa.liveSetup")), null);
+		await first.page.getByRole("button", { name: "Entrar como administrador de prueba" }).click();
+		await first.page.locator("[data-live-code]").waitFor({ state: "visible" });
+		const summary = await first.page.locator("[data-live-board-summary]").innerText();
+		assert.match(summary, /Fácil/u);
+		for (const word of ["LUCAS", "ISAIAS", "GRACIA", "JUICIO", "URGENCIA", "COMA", "PREDICAR", "MENSAJE", "TIEMPO", "PAUSA"]) {
+			assert.equal(summary.includes(word), true, `el tablero por defecto trae ${word}`);
+		}
+		const firstCode = (await first.page.locator("[data-live-code]").innerText()).trim();
+		const firstRoomId = (await fixtures.ownerGet(`roomCodes/${firstCode}`)).roomId;
+		const board = await host.get(`rooms/${firstRoomId}/board`);
+		assert.equal(board.size, 12);
+		assert.deepEqual(
+			Object.values(board.placements).map((placement) => placement.normalized).sort(),
+			["COMA", "GRACIA", "ISAIAS", "JUICIO", "LUCAS", "MENSAJE", "PAUSA", "PREDICAR", "TIEMPO", "URGENCIA"],
+			"la sala por defecto usa las diez palabras de S20",
+		);
+		assert.equal((await fixtures.ownerGet(`hostBoards/${host.uid}`)).grid, board.grid, "el tablero por defecto también se guarda en la cuenta");
+		await first.page.screenshot({ path: "/tmp/jla-live-host-default-room.png", fullPage: true });
 	});
 	assert.deepEqual(problems, [], "sin errores de página ni tráfico fuera de los servicios locales");
 	console.log(`PASS - ${passed.length} comprobaciones públicas de lobby local; no prueba de hardware ni aprobación de producción.`);

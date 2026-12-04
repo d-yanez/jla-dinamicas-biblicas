@@ -1683,3 +1683,140 @@ test("las pistas incluidas son instrumentales, cortas, livianas y con crédito v
 	assert.equal(music.musicTrack(0).id, music.MUSIC_TRACKS[0].id);
 	assert.equal(music.musicTrack(9), music.MUSIC_TRACKS[0], "un índice fuera de rango vuelve a la primera");
 });
+
+// --- tablero guardado en la cuenta del anfitrión (T6f/S23-S24) --------------
+
+test("el tablero guardado se arma como registro acotado con la marca del servidor", async () => {
+	const { buildHostBoardUpdate } = await import("../src/live/lobby/updates.js");
+	const { hostBoardsPath } = await import("../src/live/lobby/paths.js");
+	const setup = approvedSetup();
+	const artifact = prepareBoardArtifact(setup).board;
+	const update = buildHostBoardUpdate({ uid: "anfitrion-1", setup });
+	assert.deepEqual(Object.keys(update), [hostBoardsPath("anfitrion-1")], "una sola ruta, la cuenta del anfitrión");
+	assert.equal(hostBoardsPath("anfitrion-1"), "hostBoards/anfitrion-1");
+	const record = update[hostBoardsPath("anfitrion-1")];
+	assert.deepEqual(Object.keys(record).sort(), [
+		"difficulty",
+		"grid",
+		"placements",
+		"schema",
+		"seed",
+		"size",
+		"updatedAt",
+		"wordCount",
+		"words",
+	]);
+	assert.equal(record.schema, "jla.live.host-board.v1");
+	assert.equal(record.size, 12);
+	assert.equal(record.wordCount, 10);
+	assert.equal(record.grid, artifact.grid, "se guarda exactamente el tablero aprobado");
+	assert.equal(record.difficulty, setup.difficulty);
+	assert.deepEqual(record.placements, artifact.placements);
+	assert.deepEqual(record.words.map((word) => word.text), setup.words.map((word) => word.text));
+	assert.deepEqual(record.updatedAt, SERVER_TIMESTAMP, "la marca de tiempo la pone el servidor");
+	assert.ok(JSON.stringify(record).length < 8_000, "el registro entero ocupa unos pocos KB");
+	// Un tablero sin aprobar se rechaza antes de escribir: el lobby no es un editor de tableros.
+	assert.throws(() => buildHostBoardUpdate({ uid: "anfitrion-1", setup: { ...setup, approvedVariantId: "" } }), TypeError);
+	assert.throws(() => buildHostBoardUpdate({ uid: "", setup }));
+	assert.throws(() => buildHostBoardUpdate({ uid: "anfitrion-1", setup: null }));
+});
+
+test("el tablero de la cuenta se elige local > guardado > palabras por defecto (S20)", async () => {
+	const { chooseHostBoard } = await import("../src/live/lobby/host-board.js");
+	const { buildHostBoardUpdate } = await import("../src/live/lobby/updates.js");
+	const { hostBoardsPath } = await import("../src/live/lobby/paths.js");
+	const { DEFAULT_LIVE_WORDS, createDefaultSetup } = await import("../src/core/sopa-live-setup.js");
+	const local = approvedSetup("medio");
+	const saved = approvedSetup("dificil");
+	const savedRecord = buildHostBoardUpdate({ uid: "anfitrion-1", setup: saved })[hostBoardsPath("anfitrion-1")];
+
+	const fromLocal = chooseHostBoard({ localSetup: local, saved: savedRecord });
+	assert.equal(fromLocal.ok, true);
+	assert.equal(fromLocal.source, "local", "el tablero aprobado en este navegador gana");
+	assert.equal(fromLocal.setup.difficulty, "medio");
+	assert.equal(prepareBoardArtifact(fromLocal.setup).board.grid, prepareBoardArtifact(local).board.grid);
+
+	const fromSaved = chooseHostBoard({ localSetup: createDefaultSetup(), saved: savedRecord });
+	assert.equal(fromSaved.source, "saved", "sin tablero local manda el guardado en la cuenta");
+	assert.equal(fromSaved.setup.difficulty, "dificil");
+	assert.equal(prepareBoardArtifact(fromSaved.setup).ok, true);
+	assert.equal(prepareBoardArtifact(fromSaved.setup).board.grid, prepareBoardArtifact(saved).board.grid, "el tablero guardado se rearma sin regenerarlo");
+	assert.deepEqual(fromSaved.summary.words, saved.words.map((word) => word.text), "el resumen trae las palabras guardadas");
+	assert.equal(fromSaved.summary.difficultyLabel, "Difícil");
+
+	const fromDefault = chooseHostBoard({ localSetup: null, saved: null });
+	assert.equal(fromDefault.source, "default");
+	assert.equal(fromDefault.setup.difficulty, "facil");
+	assert.deepEqual(fromDefault.setup.words.map((word) => word.text), [...DEFAULT_LIVE_WORDS], "las diez palabras de S20 en Fácil");
+	assert.equal(prepareBoardArtifact(fromDefault.setup).ok, true, "el tablero por defecto se genera y se aprueba solo");
+	assert.equal(fromDefault.summary.difficultyLabel, "Fácil");
+
+	// Un registro dañado no se usa: nunca se juega con un tablero a medio leer.
+	for (const broken of [
+		{ ...savedRecord, size: 20, grid: "A".repeat(400) },
+		{ ...savedRecord, grid: "A".repeat(143) },
+		{ ...savedRecord, difficulty: "imposible" },
+		{ ...savedRecord, placements: {} },
+		{ ...savedRecord, words: {} },
+		"solo-un-texto",
+		null,
+	]) {
+		assert.equal(chooseHostBoard({ localSetup: null, saved: broken }).source, "default", `registro dañado: ${JSON.stringify(broken).slice(0, 40)}`);
+	}
+	// Un tablero local sin aprobar tampoco gana al guardado.
+	assert.equal(chooseHostBoard({ localSetup: createDefaultSetup(), saved: savedRecord }).source, "saved");
+	// Sin ninguna fuente tampoco se inventa un tablero: se informa y se abre el configurador.
+	const failed = chooseHostBoard({ localSetup: null, saved: null, generate: () => ({ ok: false, error: "No se pudo generar." }) });
+	assert.equal(failed.ok, false);
+	assert.equal(failed.source, "default");
+	assert.match(failed.error, /No se pudo generar\./u);
+});
+
+test("el acumulado incluye el puntaje acreditado de la ronda viva (L26)", async () => {
+	const { buildCumulativeRanking, mergeLiveRound, ownReceiptEntry, receiptsByUid } = await import("../src/live/lobby/ranking.js");
+	// La ronda viva de 30 s: Ana responde a los 1,233 s y el servidor acredita 100 + round(900 × 28,767/30) = 963.
+	const round = { target: "GRACIA", openedAt: 100_000, durationMs: 30_000 };
+	const archives = { 0: { openedAt: 10_000, durationMs: 30_000, receipts: { ana: 10_000 } } };
+	const roster = [
+		{ uid: "ana", alias: "Ana" },
+		{ uid: "beto", alias: "Beto" },
+	];
+	const own = ownReceiptEntry({ uid: "ana", receipt: { receivedAt: 101_233 } });
+	assert.deepEqual(own, { ana: 101_233 }, "el jugador sólo aporta su propio comprobante");
+
+	const merged = mergeLiveRound({ archives, round, receipts: own });
+	const ranking = buildCumulativeRanking({ archives: merged, roster });
+	assert.deepEqual(
+		ranking.map((row) => [row.position, row.alias, row.score, row.rounds]),
+		[
+			[1, "Ana", 1_963, 2],
+			[2, "Beto", 0, 0],
+		],
+		"el acumulado suma la ronda viva: 1000 archivados + 963 en curso",
+	);
+	// Sin la ronda viva el acumulado sigue siendo el de las rondas archivadas (el defecto L26).
+	const withoutLive = buildCumulativeRanking({ archives, roster });
+	assert.equal(withoutLive[0].score, 1_000);
+	assert.deepEqual(mergeLiveRound({ archives, round: null, receipts: own }), archives, "sin ronda viva no se agrega nada al archivo");
+	assert.deepEqual(mergeLiveRound({ archives: null, round: null }), {}, "sin archivo ni ronda queda un archivo vacío");
+	assert.deepEqual(mergeLiveRound({ archives: null, round }), { live: { target: "GRACIA", openedAt: 100_000, durationMs: 30_000, receipts: {} } });
+
+	// El anfitrión suma todos los comprobantes que puede leer; la pantalla pública no ve ninguno.
+	assert.deepEqual(
+		receiptsByUid({ ana: { receivedAt: 100_000 }, beto: { receivedAt: 115_000 } }),
+		{ ana: 100_000, beto: 115_000 },
+	);
+	assert.deepEqual(receiptsByUid(null), {});
+	const hostView = buildCumulativeRanking({
+		archives: mergeLiveRound({ archives: {}, round, receipts: receiptsByUid({ ana: { receivedAt: 100_000 }, beto: { receivedAt: 115_000 } }) }),
+		roster,
+	});
+	assert.deepEqual(hostView.map((row) => row.score), [1_000, 550], "el anfitrión ve la ronda viva completa");
+	assert.deepEqual(
+		buildCumulativeRanking({ archives: mergeLiveRound({ archives: {}, round, receipts: null }), roster }).map((row) => row.score),
+		[0, 0],
+		"sin comprobantes legibles nadie suma",
+	);
+	assert.deepEqual(ownReceiptEntry({ uid: "ana", receipt: null }), {}, "sin comprobante propio no hay puntaje");
+	assert.deepEqual(ownReceiptEntry({ uid: "", receipt: { receivedAt: 1 } }), {}, "sin identidad no hay puntaje");
+});
