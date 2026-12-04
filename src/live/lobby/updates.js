@@ -338,6 +338,7 @@ export function buildRoundOpenUpdate({ roomId, round }) {
  * marca del servidor en la misma escritura. El servidor exige que falten cinco segundos o menos,
  * como máximo esas dos hojas, una sola escritura y que cada celda sea una celda de la solución
  * privada.
+ * S30: la aplicación ya no publica pistas; este armador y sus reglas quedan dormidos.
  */
 export function buildHintUpdate({ roomId, cells }) {
 	requireRoomId(roomId);

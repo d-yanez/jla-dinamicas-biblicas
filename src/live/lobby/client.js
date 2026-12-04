@@ -14,7 +14,7 @@
 import { createId } from "../../core/ids.js";
 import { validateAvatar, validateCode, validateJoinInput, validateTitle } from "./alias.js";
 import { prepareBoardArtifact } from "./board.js";
-import { prepareRound, scoreReceipt, selectionKey, nextRoundIndex, hintCells, answerCells } from "../round/model.js";
+import { prepareRound, scoreReceipt, selectionKey, nextRoundIndex } from "../round/model.js";
 import { createCodeCandidates } from "./codes.js";
 import { assertLiveConfig, resolveLiveMode } from "./config.js";
 import { LIVE_ERROR, LiveError, isPermissionDenied, toLiveError } from "./errors.js";
@@ -46,7 +46,6 @@ import {
 	roundPublicPath,
 	roundReceiptsPath,
 	roundRevealPath,
-	roundHintPath,
 	roundPrivatePath,
 	roundsPath,
 	usedWordsPath,
@@ -71,7 +70,6 @@ import {
 	buildCodeAttemptUpdate,
 	buildFinishUpdate,
 	buildFoundUpdate,
-	buildHintUpdate,
 	buildHostBoardUpdate,
 	buildJoinUpdate,
 	buildKickUpdate,
@@ -760,28 +758,6 @@ export async function createLiveClient(options = {}) {
 	}
 
 	/**
-	 * Pista de los últimos segundos (S17, momento de S29): el anfitrión dueño publica una o dos
-	 * celdas de la palabra cuando faltan cinco segundos. Sólo lee la solución privada para elegir
-	 * celdas que son de la palabra; el servidor compara cada celda con la lista privada, exige el
-	 * momento y acepta una sola escritura por ronda, así que adelantarse o inventar celdas se
-	 * rechaza igual.
-	 */
-	async function publishHint(roomId) {
-		requireSession();
-		if (role !== "admin") throw new LiveError(LIVE_ERROR.notHost, "Sólo el administrador puede publicar la pista.");
-		const [round, answer0] = await Promise.all([
-			guarded(() => readPath(roundPublicPath(roomId)), LIVE_ERROR.permissionDenied, "No se pudo leer la ronda."),
-			guarded(() => readPath(roundPrivatePath(roomId, "answer0")), LIVE_ERROR.permissionDenied, "No se pudo leer la solución privada."),
-		]);
-		if (!round || typeof round.openedAt !== "number") throw new LiveError(LIVE_ERROR.noRound, "No hay una ronda abierta para la pista.");
-		if (typeof round.closedAt === "number") return null;
-		const cells = hintCells({ cells: answerCells(answer0) });
-		if (!cells) throw new LiveError(LIVE_ERROR.noRound, "Esta palabra no tiene celdas para mostrar una pista.");
-		await guarded(() => writeUpdate(buildHintUpdate({ roomId, cells })), LIVE_ERROR.permissionDenied, "No se pudo publicar la pista. Comprobá el estado de la ronda.");
-		return readPath(roundHintPath(roomId));
-	}
-
-	/**
 	 * Cuántos la encontraron (S27): el anfitrión publica sólo el número, nunca quién ni con qué
 	 * respuesta. El servidor exige que la ronda siga abierta y que el contador no baje, así que
 	 * la pantalla pública puede mostrarlo sin leer comprobantes.
@@ -883,12 +859,6 @@ export async function createLiveClient(options = {}) {
 		return subscribePath(roundRevealPath(roomId), onValue, onError);
 	}
 
-	/** Pista de la ronda viva: la ven el anfitrión, los jugadores y la pantalla pública. */
-	function subscribeRoundHint(roomId, onValue, onError) {
-		requireSession();
-		return subscribePath(roundHintPath(roomId), onValue, onError);
-	}
-
 	/**
 	 * Ranking acumulado visible para anfitrión, jugadores y pantalla pública: rondas ya jugadas
 	 * con la marca de recepción del servidor de cada jugador (nunca soluciones).
@@ -906,6 +876,16 @@ export async function createLiveClient(options = {}) {
 	function subscribeOwnReceipt(roomId, onValue, onError) {
 		const uid = requireSession();
 		return subscribePath(`${roundReceiptsPath(roomId)}/${uid}`, onValue, onError);
+	}
+
+	/**
+	 * S30: comprobante propio leído del servidor. El SDK refleja un instante en su caché local la
+	 * escritura que todavía no confirmó (y que el servidor puede rechazar), así que sólo esta
+	 * lectura decide si la respuesta ya está registrada.
+	 */
+	async function readOwnReceipt(roomId) {
+		const uid = requireSession();
+		return guarded(() => readPath(`${roundReceiptsPath(roomId)}/${uid}`), LIVE_ERROR.permissionDenied, "No se pudo comprobar tu respuesta anterior.");
 	}
 
 	function subscribeRoundReceipts(roomId, onValue, onError) {
@@ -1187,14 +1167,13 @@ export async function createLiveClient(options = {}) {
 		advanceRound,
 		submitAnswer,
 		revealSolution,
-		publishHint,
 		publishFoundCount,
 		subscribeRound,
 		subscribeRoundReveal,
-		subscribeRoundHint,
 		subscribeRoundArchives,
 		subscribeServerOffset,
 		subscribeOwnReceipt,
+		readOwnReceipt,
 		subscribeRoundReceipts,
 		roundScore,
 		setLocked,

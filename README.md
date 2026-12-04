@@ -366,25 +366,17 @@ que una pantalla recargada —con un UID anónimo nuevo— no quede sin cupo.
    clásicos, y el logo del encabezado no navega mientras se está en una ruta de jugador o de
    pantalla pública. El anfitrión conserva su **Volver al inicio**.
 
-9. **Pista de los últimos segundos (S17, S29).** Cuando quedan cinco segundos, el navegador del anfitrión
-   publica solo —una única escritura, no una por segundo (S7)— una o dos celdas de la palabra
-   elegidas al azar y separadas entre sí por al menos una letra; con palabras de tres letras o
-   menos publica una sola celda, y nunca la palabra entera. Las celdas quedan marcadas en el
-   tablero de los teléfonos que no la encontraron y en la pantalla pública, con un borde
-   punteado propio, distinto del de la solución revelada. El servidor sólo acepta la escritura
-   del anfitrión dueño y autorizado, sólo desde `openedAt + durationMs - 5000` (los últimos cinco
-   segundos), como máximo dos celdas, cada una de la lista privada de celdas de esa palabra, y
-   una sola vez por ronda. La
-   pista vive dentro de la ronda viva, así que desaparece cuando empieza la palabra siguiente;
-   no reabre intentos ni cambia puntajes. El temporizador se agenda con el reloj del servidor y
-   se re-evalúa al reconectar.
+9. **Sin pista automática (S30).** La aplicación no muestra ni publica ninguna pista: no hay
+   letras marcadas, ni avisos de pista, ni escrituras del anfitrión para revelarlas. Cada jugador
+   encuentra la palabra por su cuenta hasta que se acaba el tiempo o el anfitrión cierra la ronda;
+   el puntaje de S18 no cambia. Las reglas del nodo dormido `round/hint` se conservan por
+   compatibilidad, pero el cliente ya no las usa.
 
 10. **Fuego del temporizador (S22).** Junto al reloj, el teléfono dibuja una llama chica y la
    pantalla pública una grande; el anfitrión no la tiene. Se calcula en el navegador con el
    `openedAt`/`durationMs` que el servidor ya publicó: encoge y pasa de amarillo a naranja y a
    rojo con el tiempo que queda, parpadea más rápido en los últimos cinco segundos y termina en
-   brasa con humo; se enciende un instante cuando aparece la pista de los últimos segundos y al acertar
-   el jugador. No escribe nada en Firebase ni pide datos por segundo (S7): un solo bucle de
+   brasa con humo; se enciende un instante al acertar el jugador. No escribe nada en Firebase ni pide datos por segundo (S7): un solo bucle de
    animación de CSS y propiedades personalizadas se detiene al terminar la ronda o al cerrar la
    vista. Con «reducir movimiento» (`prefers-reduced-motion`) no hay parpadeo, destello ni
    confeti en movimiento, sólo cambios de tamaño y color.

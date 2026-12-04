@@ -3,7 +3,7 @@
 import { el } from "./dom.js";
 import { LIVE_BOARD_SIZE } from "../core/sopa-live-setup.js";
 import { answerCells } from "../live/round/model.js";
-import { SELECTION_NOT_A_LINE, lineCells, lineFromCells } from "../live/round/selection.js";
+import { SELECTION_NOT_A_LINE, dragSelection, lineFromCells } from "../live/round/selection.js";
 import { flameState } from "../live/round/flame.js";
 import { createAnswerFeedback } from "../live/round/feedback.js";
 import { MAX_ROUNDS_PER_ROOM } from "../live/lobby/paths.js";
@@ -65,8 +65,6 @@ export function createRoundView({ role, onStart, onSelect, onClose, onNext, onRe
   const playerTools = player ? el("div", { class: "live-round__player-tools" }, muteButton) : null;
   // Aviso accesible propio de la revelación: no pisa el estado de la ronda ni del jugador.
   const revealNote = el("p", { class: "field__hint", "data-round-reveal": "", role: "status", hidden: true });
-  // Aviso de la pista de los últimos segundos (S17, S29): distinto del de la solución revelada.
-  const hintNote = el("p", { class: "field__hint", "data-round-hint-note": "", role: "status", hidden: true });
   // S27: cuántos la encontraron. Sólo el anfitrión y la pantalla pública; los comprobantes
   // siguen privados y el número nunca dice quién.
   const foundNote = admin || projector ? el("p", { class: "live-round__found", "data-round-found": "", role: "status", hidden: true }) : null;
@@ -114,7 +112,7 @@ export function createRoundView({ role, onStart, onSelect, onClose, onNext, onRe
   const boardHint = el("p", { class: "field__hint" }, player
     ? "Tocá una letra para elegirla y tocála otra vez para quitarla; también podés arrastrar la línea completa. Nada se envía hasta que pulses «Confirmar»."
     : "Tablero público: las soluciones siguen privadas.");
-  const playing = el("div", { hidden: true }, goal, clockRow, foundNote, revealNote, hintNote,
+  const playing = el("div", { hidden: true }, goal, clockRow, foundNote, revealNote,
     actions,
     el("label", { for: "round-zoom" }, "Zoom del tablero"), zoom,
     boardHint,
@@ -138,6 +136,9 @@ export function createRoundView({ role, onStart, onSelect, onClose, onNext, onRe
   let cells = [];
   // S26: conjunto de celdas elegidas por el jugador; vacío significa «Confirmar» deshabilitado.
   let selected = new Set();
+  // S30: mientras la respuesta viaja al servidor «Confirmar» sigue deshabilitado, pero las
+  // letras no: el jugador puede seguir eligiendo y deseleccionando sin esperar.
+  let submitting = false;
   let solved = false;
   let flameLoop;
   let flameIsFrame = false;
@@ -197,7 +198,7 @@ export function createRoundView({ role, onStart, onSelect, onClose, onNext, onRe
     flameLoop = globalThis.requestAnimationFrame?.(step);
   }
 
-  /** Destello corto: al aparecer la pista de los últimos segundos y en el acierto del jugador. */
+  /** Destello corto: en el acierto del jugador y en la solución revelada. */
   function flare() {
     if (!flame) return;
     flame.root.dataset.flameFlare = "true";
@@ -290,39 +291,6 @@ export function createRoundView({ role, onStart, onSelect, onClose, onNext, onRe
     revealNote.hidden = false;
   }
 
-  /** Apaga la pista (S17): al empezar la palabra siguiente el tablero se vuelve a dibujar. */
-  function clearHintMarks() {
-    cells.forEach((cell, index) => {
-      if (cell.dataset.hint !== "true") return;
-      delete cell.dataset.hint;
-      cell.setAttribute("aria-label", `Fila ${Math.floor(index / SIZE) + 1}, columna ${index % SIZE + 1}, ${cell.textContent ?? ""}`);
-    });
-    hintNote.hidden = true;
-    hintNote.textContent = "";
-  }
-
-  /**
-   * Marca en el tablero las celdas de la pista de los últimos segundos (S17, S29). Es un estilo propio
-   * (`data-hint`), distinto del de la solución (`data-reveal`): ninguna celda de la pista se
-   * confunde con la palabra resuelta.
-   */
-  function markHint(list) {
-    const hinted = new Set((Array.isArray(list) ? list : []).filter((index) => Number.isInteger(index) && index >= 0 && index < cells.length));
-    if (hinted.size === 0) return;
-    cells.forEach((cell, index) => {
-      if (hinted.has(index) && cell.dataset.hint !== "true") {
-        cell.dataset.hint = "true";
-        cell.setAttribute("aria-label", `${cell.getAttribute("aria-label")}, pista de los últimos segundos`);
-      }
-    });
-    hintNote.textContent = hinted.size === 1
-      ? "Pista de los últimos segundos: una letra de la palabra está marcada."
-      : "Pista de los últimos segundos: dos letras de la palabra están marcadas.";
-    hintNote.hidden = false;
-    // S22: la pista enciende el fuego un instante.
-    flare();
-  }
-
   /** Índice del tablero de un punto tocado. */
   function cellIndex(at) {
     return at.row * SIZE + at.col;
@@ -336,7 +304,7 @@ export function createRoundView({ role, onStart, onSelect, onClose, onNext, onRe
   function paintSelection() {
     cells.forEach((button, index) => { button.setAttribute("aria-pressed", String(selected.has(index))); });
     if (confirmButton) {
-      const unavailable = selected.size === 0 || solved || ended || !active;
+      const unavailable = selected.size === 0 || solved || ended || !active || submitting;
       confirmButton.disabled = unavailable;
       confirmButton.dataset.ineligible = String(unavailable);
     }
@@ -383,36 +351,55 @@ export function createRoundView({ role, onStart, onSelect, onClose, onNext, onRe
     // S21: el AudioContext nace dentro de este toque, que es lo que iOS exige para sonar.
     answerFeedback?.prime();
     clearSelection();
-    void onSelect(line.start, line.end);
+    // S30: «Confirmar» queda deshabilitado hasta que el servidor conteste; las letras siguen
+    // eligiéndose porque el tablero no se bloquea.
+    submitting = true;
+    paintSelection();
+    void Promise.resolve(onSelect(line.start, line.end)).finally(() => {
+      submitting = false;
+      paintSelection();
+    });
   }
 
   const fromPointer = (event) => point(document.elementFromPoint(event.clientX, event.clientY)?.closest("[data-round-cell]"));
   if (player) {
-    // Arrastrar sigue eligiendo la línea completa entre la primera y la última letra.
+    // S26/S30: tocar elige y volver a tocar deselecciona; arrastrar suma la línea entre la
+    // primera y la última letra a lo que ya estaba elegido. Un dedo que se mueve unos píxeles
+    // dentro de la misma letra es un toque, no un arrastre.
     grid.addEventListener("pointerdown", (event) => {
       const initial = point(event.target.closest("[data-round-cell]"));
       if (!initial || !active || ended || solved) return;
-      dragging = { initial };
+      dragging = { initial, base: [...selected], moved: false };
       event.preventDefault();
     });
     grid.addEventListener("pointermove", (event) => {
       if (!dragging) return;
       const to = fromPointer(event);
       if (!to) return;
-      const line = lineCells(cellIndex(dragging.initial), cellIndex(to), SIZE);
-      setSelection(line ?? [cellIndex(dragging.initial)]);
+      const initial = cellIndex(dragging.initial);
+      const index = cellIndex(to);
+      // Un movimiento mínimo sobre la misma letra no cambia la selección: el toque se resuelve
+      // recién al soltar, y así una mano temblorosa no borra lo elegido.
+      if (!dragging.moved && index === initial) return;
+      const next = dragSelection(dragging.base, initial, index, SIZE);
+      // Extremo no alineado o fuera del tablero: se conserva la vista previa anterior.
+      if (!next) return;
+      dragging.moved = true;
+      setSelection(next);
       event.preventDefault();
     });
     grid.addEventListener("pointerup", (event) => {
       if (!dragging) return;
-      const { initial } = dragging;
+      const { initial, moved } = dragging;
       dragging = undefined;
-      const to = fromPointer(event);
       // Sin arrastre, el toque elige o deselecciona una sola letra (S26).
-      if (!to || (to.row === initial.row && to.col === initial.col)) toggleCell(initial);
+      if (!moved) toggleCell(initial);
       event.preventDefault();
     });
-    grid.addEventListener("pointercancel", () => { dragging = undefined; });
+    grid.addEventListener("pointercancel", () => {
+      // Con arrastre la vista previa queda como está; sin arrastre no se toca nada.
+      dragging = undefined;
+    });
     grid.addEventListener("click", (event) => {
       if (event.detail !== 0) return; // el puntero ya resolvió ratón y tacto
       const to = point(event.target.closest("[data-round-cell]"));
@@ -461,8 +448,6 @@ export function createRoundView({ role, onStart, onSelect, onClose, onNext, onRe
       feedback.textContent = "";
       revealNote.hidden = true;
       revealNote.textContent = "";
-      hintNote.hidden = true;
-      hintNote.textContent = "";
       if (closeButton) closeButton.hidden = typeof round.closedAt === "number";
       if (revealButton) revealButton.hidden = true;
       if (nextButton) nextButton.hidden = true;
@@ -498,7 +483,6 @@ export function createRoundView({ role, onStart, onSelect, onClose, onNext, onRe
       if (closeButton) closeButton.hidden = true;
       if (revealButton) revealButton.hidden = true;
       if (nextButton) nextButton.hidden = true;
-      clearHintMarks();
       clock.textContent = "";
       status.textContent = admin
         ? "Ronda archivada en el ranking acumulado."
@@ -517,7 +501,13 @@ export function createRoundView({ role, onStart, onSelect, onClose, onNext, onRe
       if (feedback.dataset.feedbackKind === "correct") return;
       feedback.textContent = typeof score === "number" ? `${message} ${score} puntos.` : message;
       delete feedback.dataset.feedbackKind;
-      if (typeof score === "number") cells.forEach((cell) => { cell.disabled = true; });
+      // S30: un resultado con puntaje es un acierto ya acreditado, así que el jugador tampoco
+      // puede seguir eligiendo letras en esa ronda.
+      if (typeof score === "number") {
+        solved = true;
+        cells.forEach((cell) => { cell.disabled = true; });
+        paintSelection();
+      }
     },
     /**
      * Acierto del jugador (S21 y S27): «¡Correcto! +N puntos · los demás siguen buscando», con
@@ -568,12 +558,7 @@ export function createRoundView({ role, onStart, onSelect, onClose, onNext, onRe
     reveal(answerKey) {
       markRevealed(answerKey);
     },
-    /** Pista de los últimos segundos (S17, S29): celdas que el servidor ya validó. */
-    hint(list) {
-      markHint(list);
-    },
-    /**
-     * S27: cuántos la encontraron. Sólo lo reciben el anfitrión y la pantalla pública; el
+    /** S27: cuántos la encontraron. Sólo lo reciben el anfitrión y la pantalla pública; el
      * teléfono del jugador no tiene este aviso y su acierto ya dice que los demás siguen.
      */
     found(count) {
