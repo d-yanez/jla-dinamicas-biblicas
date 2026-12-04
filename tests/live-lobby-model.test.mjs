@@ -299,8 +299,12 @@ function recordingSdk({ uid = "goog-uid-1", popupError, values = {} } = {}) {
 	const calls = [];
 	const configs = [];
 	const writes = [];
-	const state = { currentUser: null };
+	const state = { currentUser: null, popupRedirectResolver: undefined };
 	const databaseRef = {};
+	// Igual que el SDK real: `initializeAuth` sin `popupRedirectResolver` deja el popup y el
+	// redireccionamiento inutilizables (`auth/argument-error`).
+	const browserPopupRedirectResolver = { type: "browserPopupRedirectResolver" };
+	const missingResolver = () => Object.assign(new Error("Falta popupRedirectResolver"), { code: "auth/argument-error" });
 	const appRef = { options: {} };
 	class GoogleAuthProvider {
 		constructor() { calls.push("newGoogleAuthProvider"); }
@@ -311,7 +315,8 @@ function recordingSdk({ uid = "goog-uid-1", popupError, values = {} } = {}) {
 		browserLocalPersistence: { type: "browserLocal" },
 		inMemoryPersistence: { type: "memory" },
 		GoogleAuthProvider,
-		initializeAuth() { calls.push("initializeAuth"); return auth; },
+		browserPopupRedirectResolver,
+		initializeAuth(_app, deps = {}) { calls.push("initializeAuth"); state.popupRedirectResolver = deps.popupRedirectResolver; return auth; },
 		connectAuthEmulator(_auth, url) { calls.push(`connectAuthEmulator:${url}`); },
 		signInWithCredential() {
 			calls.push("signInWithCredential");
@@ -320,11 +325,16 @@ function recordingSdk({ uid = "goog-uid-1", popupError, values = {} } = {}) {
 		},
 		signInWithPopup() {
 			calls.push("signInWithPopup");
+			if (state.popupRedirectResolver !== browserPopupRedirectResolver) return Promise.reject(missingResolver());
 			if (popupError) return Promise.reject(popupError);
 			state.currentUser = { uid, providerData: [{ providerId: "google.com" }] };
 			return Promise.resolve({ user: state.currentUser });
 		},
-		signInWithRedirect() { calls.push("signInWithRedirect"); return Promise.resolve(); },
+		signInWithRedirect() {
+			calls.push("signInWithRedirect");
+			if (state.popupRedirectResolver !== browserPopupRedirectResolver) return Promise.reject(missingResolver());
+			return Promise.resolve();
+		},
 		signInAnonymously() {
 			calls.push("signInAnonymously");
 			state.currentUser = { uid: "anon-uid", providerData: [] };
@@ -525,6 +535,7 @@ test("si el navegador bloquea el popup, el anfitrión cae al redireccionamiento 
 	try {
 		const error = await failing.signInHost().then(() => null, (caught) => caught);
 		assert.equal(error?.code, LIVE_ERROR.unavailable);
+		assert.match(error?.message ?? "", /\(auth\/network-request-failed\)/u, "el aviso muestra el código real de Google");
 		assert.equal(failed.calls.includes("signInWithRedirect"), false, "no se redirige ante un error que no es de popup");
 	} finally {
 		await failing.dispose();
