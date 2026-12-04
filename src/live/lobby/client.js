@@ -774,7 +774,9 @@ export async function createLiveClient(options = {}) {
 			if (reconciled) return { accepted: true, receipt: reconciled, alreadyCredited: true };
 			const round = await guarded(() => readPath(roundPublicPath(roomId)), LIVE_ERROR.permissionDenied, "No se pudo comprobar la ronda.");
 			if (!round || typeof round.closedAt === "number" || Date.now() >= round.openedAt + round.durationMs) return { accepted: false, reason: "La ronda terminó." };
-			return { accepted: false, reason: "No coincide con la palabra anunciada. Probá de nuevo." };
+			// `wrong` distingue una selección equivocada de un aviso (enfriamiento o ronda cerrada):
+			// sólo la equivocada recibe el tono grave y suave del teléfono del jugador (S21).
+			return { accepted: false, wrong: true, reason: "No coincide con la palabra anunciada. Probá de nuevo." };
 		}
 		const receipt = await guarded(() => readPath(receiptPath), LIVE_ERROR.permissionDenied, "La respuesta llegó, pero no se pudo leer su comprobante.");
 		return { accepted: true, receipt, alreadyCredited: false };

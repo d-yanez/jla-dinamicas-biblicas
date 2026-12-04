@@ -278,6 +278,28 @@ try {
 		assert.equal(await ana.page.locator("[data-round-cell]").count(), 144);
 		const firstRow = await ana.page.locator('[data-round-cell="0"]').boundingBox();
 		assert.ok(firstRow && firstRow.y < 844, "la primera fila debe verse en el viewport móvil al iniciar la ronda");
+		// S21/S22: el teléfono del jugador tiene el fuego junto al reloj y el botón de silencio.
+		await ana.page.locator("[data-round-flame]").waitFor({ state: "visible" });
+		assert.match(await ana.page.locator("[data-round-flame]").getAttribute("data-flame-stage"), /^(yellow|orange|red|ember)$/u);
+		const mute = ana.page.locator("[data-action=feedback-mute]");
+		await mute.waitFor({ state: "visible" });
+		assert.equal(await mute.innerText(), "🔊");
+		assert.equal(await mute.getAttribute("aria-label"), "Silenciar los sonidos");
+		assert.equal(await mute.getAttribute("aria-pressed"), "false");
+		const muteBox = await mute.boundingBox();
+		assert.ok(muteBox.width >= 44 && muteBox.height >= 44, `el silencio es un objetivo de 44 px: ${muteBox.width}x${muteBox.height}`);
+		await mute.click();
+		assert.equal(await ana.page.evaluate(() => localStorage.getItem("jla.v2.live.feedback.muted")), "true", "el silencio se recuerda en este navegador");
+		assert.equal(await mute.getAttribute("aria-pressed"), "true");
+		assert.equal(await mute.innerText(), "🔇");
+		assert.equal(await mute.getAttribute("aria-label"), "Activar los sonidos");
+		await ana.page.reload();
+		await ana.page.locator("[data-round-flame]").waitFor({ state: "visible" });
+		await ana.page.getByRole("button", { name: "Activar los sonidos", exact: true }).waitFor();
+		assert.equal(await ana.page.locator("[data-action=feedback-mute]").getAttribute("aria-pressed"), "true", "el silencio sobrevive a la recarga");
+		await ana.page.locator("[data-action=feedback-mute]").click();
+		assert.equal(await ana.page.evaluate(() => localStorage.getItem("jla.v2.live.feedback.muted")), "false");
+		assert.equal(await ana.page.getByRole("button", { name: "Silenciar los sonidos", exact: true }).getAttribute("aria-pressed"), "false");
 		assert.equal(await projector.page.locator("[data-action=start-round],[data-round-scores]").count(), 0);
 		const publicRound = await host.get(`rooms/${roomId}/round/public`);
 		assert.equal(publicRound.grid, expectedBoard.grid);
@@ -286,12 +308,23 @@ try {
 		await cell({ row: 0, col: 0 }).click();
 		await cell({ row: 0, col: 1 }).click();
 		await ana.page.locator("[data-round-feedback]").filter({ hasText: "No coincide" }).waitFor();
+		assert.equal(await ana.page.locator("[data-round-feedback]").getAttribute("data-feedback-kind"), "wrong", "el error tiene su propio tono suave");
 		assert.equal(await host.get(`rooms/${roomId}/round/receipts/${anaUid}`), null);
 		assert.equal((await host.get(`rooms/${roomId}/round/attempts/${anaUid}`)).answerKey, "r0c0-r0c1");
+		// S21: el confeti del acierto aparece en el DOM y se quita solo.
+		const confettiAppears = ana.page.waitForSelector("[data-round-confetti]", { timeout: 15_000 });
 		await new Promise((done) => setTimeout(done, 1_100)); // Server-enforced per-UID cooldown, not a test retry.
 		await cell(chosen.start).click();
 		await cell(end).click();
 		await ana.page.locator("[data-round-feedback]").filter({ hasText: /puntos/u }).waitFor();
+		const confetti = await confettiAppears;
+		assert.equal(await confetti.evaluate((node) => node.querySelectorAll("[data-confetti-piece]").length), 12, "el confeti es sólo DOM y CSS, sin librerías");
+		assert.match(await ana.page.locator("[data-round-feedback]").innerText(), /^¡Correcto! \+[0-9]+ puntos$/u, "el acierto muestra «¡Correcto! +N» con los puntos del servidor");
+		assert.equal(await ana.page.locator("[data-round-feedback]").getAttribute("data-feedback-kind"), "correct");
+		await ana.page.screenshot({ path: "/tmp/jla-live-feedback-player-confetti-390x844.png", fullPage: true });
+		assert.equal(await ana.page.locator("[data-round-confetti]").count(), 1, "hay un solo confeti a la vez");
+		await ana.page.locator("[data-round-confetti]").waitFor({ state: "detached", timeout: 15_000 });
+		assert.equal(await ana.page.locator("[data-round-confetti]").count(), 0, "el confeti se quita solo");
 		assert.equal(Object.keys(await host.get(`rooms/${roomId}/round/receipts`)).length, 1);
 		await ana.page.screenshot({ path: "/tmp/jla-live-round-player.png", fullPage: true });
 		await ana.page.reload();
@@ -319,6 +352,7 @@ try {
 		for (const size of [{ width: 360, height: 640 }, { width: 390, height: 844 }]) {
 			await ana.page.setViewportSize(size);
 			await ana.page.locator('[data-round-cell="0"]').waitFor();
+			assert.equal(await ana.page.locator("[data-round-flame]").count(), 1, "el fuego está en pantalla mientras se mide el desborde");
 			assert.equal(
 				await ana.page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1),
 				true,
@@ -350,6 +384,44 @@ try {
 		await ana.page.setViewportSize({ width: 390, height: 844 });
 	});
 	let revealedCells;
+	// S21/S22: el fuego y el silencio son del teléfono del jugador y de la pantalla pública;
+	// el anfitrión no tiene sonido de respuestas y la pantalla pública nunca tiene ese audio.
+	await step("el fuego es chico en el teléfono, grande en la pantalla pública y el silencio es sólo del jugador", async () => {
+		assert.equal(await admin.locator("[data-round-flame]").count(), 0, "el anfitrión no dibuja el fuego del jugador");
+		assert.equal(await admin.locator("[data-action=feedback-mute]").count(), 0, "el anfitrión no recibe el botón de silencio del jugador");
+		assert.equal(await admin.locator("[data-round-confetti]").count(), 0);
+		assert.equal(await projector.page.locator("[data-action=feedback-mute]").count(), 0, "la pantalla pública nunca tiene el audio del jugador");
+		const playerFlame = await ana.page.locator("[data-round-flame]").boundingBox();
+		const projectorFlame = await projector.page.locator("[data-round-flame]").boundingBox();
+		assert.ok(playerFlame && playerFlame.height > 0 && playerFlame.width > 0, "el teléfono dibuja su fuego");
+		assert.ok(projectorFlame && projectorFlame.height >= playerFlame.height * 2, `fuego grande en la pantalla pública (${projectorFlame?.height} vs ${playerFlame?.height})`);
+		const firstCell = await ana.page.locator('[data-round-cell="0"]').boundingBox();
+		assert.ok(playerFlame.y + playerFlame.height <= firstCell.y + 1, "el fuego va sobre el tablero en el flujo, no encima de las celdas");
+		assert.equal(await ana.page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), true, "sin desborde horizontal con el fuego a 390x844");
+		const flame = await ana.page.locator("[data-round-flame]").evaluate((node) => ({
+			scale: Number(node.style.getPropertyValue("--flame-scale")),
+			flicker: node.style.getPropertyValue("--flame-flicker"),
+			stage: node.dataset.flameStage,
+		}));
+		assert.match(flame.stage, /^(yellow|orange|red|ember)$/u, `etapa del fuego: ${flame.stage}`);
+		assert.ok(flame.scale > 0 && flame.scale <= 1, `tamaño acotado del fuego: ${flame.scale}`);
+		assert.match(flame.flicker, /^[0-9]+ms$/u);
+		// El fuego se recalcula con el reloj local: no hay ninguna escritura por segundo (S7).
+		const roundBefore = fixtures.snapshotHash(await fixtures.ownerGet(`rooms/${roomId}/round/hint`));
+		await new Promise((done) => setTimeout(done, 1_200));
+		const after = await ana.page.locator("[data-round-flame]").evaluate((node) => ({ scale: Number(node.style.getPropertyValue("--flame-scale")), stage: node.dataset.flameStage }));
+		if (after.stage !== "ember") assert.ok(after.scale < flame.scale, `el fuego encoge con el reloj local (${flame.scale} -> ${after.scale})`);
+		assert.equal(fixtures.snapshotHash(await fixtures.ownerGet(`rooms/${roomId}/round/hint`)), roundBefore, "el fuego no escribe nada en la base");
+		await ana.page.screenshot({ path: "/tmp/jla-live-flame-player-390x844.png", fullPage: true });
+		await projector.page.screenshot({ path: "/tmp/jla-live-flame-projector.png", fullPage: true });
+		// S22: con movimiento reducido no hay parpadeo ni destello; tamaño y color siguen.
+		await projector.page.emulateMedia({ reducedMotion: "reduce" });
+		await projector.page.waitForFunction(() => getComputedStyle(document.querySelector(".live-round__flame-core")).animationName === "none", null, { timeout: 10_000 });
+		const reducedScale = await projector.page.locator("[data-round-flame]").evaluate((node) => node.style.getPropertyValue("--flame-scale"));
+		assert.ok(Number(reducedScale) > 0, "con movimiento reducido el tamaño del fuego sigue cambiando");
+		await projector.page.emulateMedia({ reducedMotion: "no-preference" });
+		await projector.page.waitForFunction(() => getComputedStyle(document.querySelector(".live-round__flame-core")).animationName !== "none", null, { timeout: 10_000 });
+	});
 	await step("la solución revelada aparece en el teléfono y en la pantalla pública", async () => {
 		const chosen = Object.values(expectedBoard.placements)[0];
 		const direction = (await import("../src/core/sopa.js")).directionById(chosen.direction);

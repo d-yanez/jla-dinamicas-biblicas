@@ -350,7 +350,27 @@ que una pantalla recargada —con un UID anónimo nuevo— no quede sin cupo.
    no reabre intentos ni cambia puntajes. El temporizador se agenda con el reloj del servidor y
    se re-evalúa al reconectar.
 
-10. En el modo emulador el QR contiene `127.0.0.1`: **no sirve desde un teléfono físico distinto**.
+10. **Fuego del temporizador (S22).** Junto al reloj, el teléfono dibuja una llama chica y la
+   pantalla pública una grande; el anfitrión no la tiene. Se calcula en el navegador con el
+   `openedAt`/`durationMs` que el servidor ya publicó: encoge y pasa de amarillo a naranja y a
+   rojo con el tiempo que queda, parpadea más rápido en los últimos cinco segundos y termina en
+   brasa con humo; se enciende un instante cuando aparece la pista de mitad de ronda y al acertar
+   el jugador. No escribe nada en Firebase ni pide datos por segundo (S7): un solo bucle de
+   animación de CSS y propiedades personalizadas se detiene al terminar la ronda o al cerrar la
+   vista. Con «reducir movimiento» (`prefers-reduced-motion`) no hay parpadeo, destello ni
+   confeti en movimiento, sólo cambios de tamaño y color.
+
+11. **Sonido del acierto (S21).** Sólo en el teléfono del jugador: al acertar se sintetiza con la
+   Web Audio API un motivo original de tres notas ascendentes (menos de un segundo, sin archivos
+   de audio ni red), aparece un confeti de DOM/CSS con «¡Correcto! +N» y, donde el equipo lo
+   soporte (Android; iPhone no tiene `navigator.vibrate`), vibra un instante. Al fallar suena sólo
+   una nota grave, corta y suave, sin castigo. El `AudioContext` se crea dentro del toque de la
+   selección, que es lo que iOS exige para dejar sonar. El botón 🔇/🔊 de 44 px silencia sonido y
+   vibración y se recuerda en ese navegador (`localStorage`, clave `jla.v2.live.feedback.muted`).
+   La pantalla pública y el anfitrión nunca reproducen este audio; la música de fondo de S14 no
+   cambia.
+
+12. En el modo emulador el QR contiene `127.0.0.1`: **no sirve desde un teléfono físico distinto**.
    Lo comprobado es un navegador con viewport móvil en este equipo (360x640 y 390x844, sin
    desborde horizontal y con objetivos táctiles de al menos 44 px), jugando dos rondas seguidas. El modo público arma el
    enlace del sitio publicado, sin loopback y sin `?modo=emulador` (ver «Enlaces y textos por
