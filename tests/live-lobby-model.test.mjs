@@ -1416,3 +1416,14 @@ test("un comprobante fuera de la ventana del servidor no suma y un reintento no 
 	assert.deepEqual(buildCumulativeRanking({ archives: { 0: { openedAt: 1, durationMs: 30_000, receipts: { ana: 1 } } }, roster: [{ uid: "ana", alias: "Ana" }] }).map((row) => row.score), [1000]);
 	assert.deepEqual(buildCumulativeRanking({ archives: null, roster: [{ uid: "ana", alias: "Ana" }] }).map((row) => [row.position, row.score]), [[1, 0]], "sin rondas todos quedan en cero, sin desaparecer");
 });
+
+test("el ingreso del anfitrión con Google espera a la persona y el resto de las operaciones sigue acotado", async () => {
+	const { readFileSync } = await import("node:fs");
+	const { OPERATION_TIMEOUT_MS, HOST_SIGN_IN_TIMEOUT_MS } = await import("../src/live/lobby/timeouts.js");
+	assert.equal(OPERATION_TIMEOUT_MS, 10_000, "las operaciones de red siguen con 10 s");
+	assert.ok(HOST_SIGN_IN_TIMEOUT_MS >= 120_000, "elegir la cuenta de Google puede tardar más de 10 s");
+	const source = readFileSync(new URL("../src/live/lobby-screen.js", import.meta.url), "utf8");
+	assert.match(source, /authenticate: \(\) => run\(authenticate, \{ timeoutMs: HOST_SIGN_IN_TIMEOUT_MS \}\)/u, "sólo el ingreso usa el límite largo");
+	assert.equal((source.match(/timeoutMs: HOST_SIGN_IN_TIMEOUT_MS/gu) ?? []).length, 1, "ninguna otra operación usa el límite largo");
+	assert.match(source, /setTimeout\([^]*?timeoutMs\)/u, "el temporizador usa el límite recibido");
+});
