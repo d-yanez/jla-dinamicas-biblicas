@@ -195,7 +195,12 @@ export async function createLiveClient(options = {}) {
 			appName,
 		);
 		try {
-			const auth = firebase.auth.initializeAuth(app, { persistence: firebase.auth[persistenceName] });
+			// `initializeAuth`, a diferencia de `getAuth`, no agrega el resolvedor de popup y
+			// redireccionamiento: sin él, el ingreso con Google falla siempre (`auth/argument-error`).
+			const auth = firebase.auth.initializeAuth(app, {
+				persistence: firebase.auth[persistenceName],
+				...(publicMode ? { popupRedirectResolver: firebase.auth.browserPopupRedirectResolver } : {}),
+			});
 			// Los emuladores se conectan sólo en modo emulador: en modo público no hay ninguna
 			// llamada a `connectAuthEmulator`/`connectDatabaseEmulator`.
 			if (!publicMode) firebase.auth.connectAuthEmulator(auth, config.authEmulatorUrl, { disableWarnings: true });
@@ -270,7 +275,8 @@ export async function createLiveClient(options = {}) {
 				return { uid: result.user.uid, provider: "google.com", redirected: false };
 			} catch (error) {
 				if (!POPUP_REDIRECT_FALLBACK_CODES.includes(error?.code)) {
-					throw toLiveError(error, LIVE_ERROR.unavailable, "No se pudo iniciar sesión con Google. Probá de nuevo o abrí la página en otro navegador.");
+					const reason = typeof error?.code === "string" ? ` (${error.code})` : "";
+					throw toLiveError(error, LIVE_ERROR.unavailable, `No se pudo iniciar sesión con Google${reason}. Probá de nuevo o abrí la página en otro navegador.`);
 				}
 			}
 			await firebase.auth.signInWithRedirect(auth, provider);
