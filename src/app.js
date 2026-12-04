@@ -25,7 +25,7 @@ import {
 	parseRecoveryFile,
 	recoveryFileName,
 } from "./core/recovery.js";
-import { parseRoute, shouldLockOnNavigation, toHash } from "./core/router.js";
+import { liveAdminLaunchRoute, parseRoute, shouldLockOnNavigation, toHash } from "./core/router.js";
 import { readStoredLiveSetup, writeStoredLiveSetup } from "./core/sopa-live-storage.js";
 import { renderAdmin } from "./ui/admin.js";
 import { renderEmptyState, renderError, renderFooter, renderGear, renderHeader } from "./ui/common.js";
@@ -313,10 +313,13 @@ function buildSopaLiveSetup() {
 			warnings: loaded.warnings ?? [],
 			storageError: loaded.error ?? "",
 			onSave: (setup) => writeStoredLiveSetup(setup),
+			launchHint: liveAdminLaunchRoute(location.hostname).params.mode === "emulator"
+				? "Piloto de lobby en localhost, con emuladores. No usa Firebase real."
+				: "Sala en vivo: entrás con Google y los jugadores con el código.",
 			onLaunch: async (setup) => {
 				const saved = writeStoredLiveSetup(setup);
 				if (!saved.ok) throw new Error(`No se pudo guardar el tablero aprobado: ${saved.error}`);
-				location.hash = toHash({ name: "liveAdmin", params: { code: "", mode: "emulator" } });
+				location.hash = toHash(liveAdminLaunchRoute(location.hostname));
 			},
 		}),
 	);

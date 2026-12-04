@@ -20,7 +20,7 @@ import {
 import { clear, el, uniqueId } from "./dom.js";
 import { renderSopaGrid, solutionHighlights, solutionRows } from "./grid.js";
 
-export function renderSopaLiveSetup({ initial, warnings = [], storageError = "", onSave, onLaunch }) {
+export function renderSopaLiveSetup({ initial, warnings = [], storageError = "", onSave, onLaunch, launchHint = "Piloto de lobby en localhost, con emuladores. No usa Firebase real." }) {
 	const uid = uniqueId("sopa-live");
 	const state = {
 		setup: initial,
@@ -267,7 +267,7 @@ export function renderSopaLiveSetup({ initial, warnings = [], storageError = "",
 		const approvedSaved = approved && state.persisted;
 		if (approved && launchButton) {
 			launchButton.disabled = !approvedSaved;
-			previewsBox.append(launchButton, el("p", { class: "field__hint" }, "Piloto de lobby en localhost, con emuladores. No usa Firebase real."));
+			previewsBox.append(launchButton, el("p", { class: "field__hint" }, launchHint));
 		}
 		previewsBox.append(
 			el(
