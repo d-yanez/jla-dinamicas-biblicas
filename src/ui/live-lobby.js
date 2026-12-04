@@ -212,7 +212,13 @@ export function createLobbyView({ role, code = "", mode, actions, audioBase = ""
 	function setBusy(value) {
 		busy = value;
 		root.setAttribute("aria-busy", String(value));
-		for (const button of root.querySelectorAll("button")) button.disabled = value || button.dataset.ineligible === "true";
+		for (const button of root.querySelectorAll("button")) {
+			// S30: las letras del tablero nunca se bloquean por una operación en curso. Su estado
+			// lo decide sólo la ronda: deshabilitadas para quien no juega, después de acertar, con
+			// un resultado que ya tiene puntaje y al terminar.
+			if (button.matches("[data-round-cell]")) continue;
+			button.disabled = value || button.dataset.ineligible === "true";
+		}
 	}
 	function say(message, error = false) {
 		status.textContent = message;
@@ -235,8 +241,6 @@ export function createLobbyView({ role, code = "", mode, actions, audioBase = ""
 		roundBetween: () => round.betweenRounds(),
 		/** Solución revelada (S15): la clave que ya validó el servidor contra la privada. */
 		roundReveal: (answerKey) => round.reveal(answerKey),
-		/** Pista de los últimos segundos (S17, S29): celdas que el servidor ya validó. */
-		roundHint: (list) => round.hint(list),
 		/** S27: cuántos la encontraron, para el anfitrión y la pantalla pública. */
 		roundFound: (count) => round.found(count),
 		roundRanking: (entries) => round.ranking(entries),

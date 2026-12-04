@@ -341,11 +341,42 @@ try {
 		await clear.click();
 		assert.equal(await ana.page.locator('[data-round-cell][aria-pressed="true"]').count(), 0, "«Limpiar» quita toda la selección");
 		assert.equal(await confirm.isDisabled(), true);
+		// S30: en un teléfono el dedo casi siempre se mueve un poco al tocar. Ese toque elige la
+		// letra igual, aunque no sea de la palabra buscada, y no borra lo que ya estaba elegido.
+		const targetCells = new Set(Array.from({ length: chosen.normalized.length }, (_, step) => (chosen.start.row + direction.dr * step) * 12 + chosen.start.col + direction.dc * step));
+		const outsideCells = Array.from({ length: 144 }, (_, index) => index).filter((index) => !targetCells.has(index)).slice(-2);
+		const shakyTap = async (index) => {
+			const target = ana.page.locator(`[data-round-cell="${index}"]`);
+			await target.scrollIntoViewIfNeeded();
+			const box = await target.boundingBox();
+			const x = box.x + box.width / 2;
+			const y = box.y + box.height / 2;
+			await ana.page.mouse.move(x, y);
+			await ana.page.mouse.down();
+			await ana.page.mouse.move(x + 3, y + 2, { steps: 2 });
+			await ana.page.mouse.up();
+		};
+		await shakyTap(outsideCells[0]);
+		assert.equal(await ana.page.locator(`[data-round-cell="${outsideCells[0]}"]`).getAttribute("aria-pressed"), "true", "un toque con un leve movimiento elige una letra que no es de la palabra");
+		await shakyTap(outsideCells[1]);
+		assert.equal(await ana.page.locator('[data-round-cell][aria-pressed="true"]').count(), 2, "el segundo toque no borra la letra ya elegida");
+		await clear.click();
+		assert.equal(await ana.page.locator('[data-round-cell][aria-pressed="true"]').count(), 0);
 		// Una línea recta equivocada: se elige, se confirma y el servidor la rechaza.
 		await cell({ row: 0, col: 0 }).click();
 		await cell({ row: 0, col: 1 }).click();
+		// S30: mientras la respuesta viaja al servidor, ninguna letra del tablero se desactiva.
+		await ana.page.evaluate(() => {
+			window.__cellsDisabledWhileSending = 0;
+			window.__cellsObserver = new MutationObserver(() => {
+				if (document.querySelector("[data-round-cell]:disabled")) window.__cellsDisabledWhileSending += 1;
+			});
+			window.__cellsObserver.observe(document.querySelector("[data-round-cell]").parentElement, { attributes: true, subtree: true, attributeFilter: ["disabled"] });
+		});
 		await confirm.click();
 		await ana.page.locator("[data-round-feedback]").filter({ hasText: "No coincide" }).waitFor();
+		assert.equal(await ana.page.evaluate(() => { window.__cellsObserver.disconnect(); return window.__cellsDisabledWhileSending; }), 0, "enviar una respuesta equivocada no bloquea ninguna letra");
+		assert.equal(await ana.page.locator("[data-round-cell]:disabled").count(), 0, "después del error todas las letras siguen disponibles");
 		assert.equal(await ana.page.locator("[data-round-feedback]").getAttribute("data-feedback-kind"), "wrong", "el error tiene su propio tono suave");
 		assert.equal(await host.get(`rooms/${roomId}/round/receipts/${anaUid}`), null);
 		assert.equal((await host.get(`rooms/${roomId}/round/attempts/${anaUid}`)).answerKey, "r0c0-r0c1");
@@ -483,13 +514,13 @@ try {
 		assert.ok(flame.scale > 0 && flame.scale <= 1, `tamaño acotado del fuego: ${flame.scale}`);
 		assert.match(flame.flicker, /^[0-9]+ms$/u);
 		// El fuego se recalcula con el reloj local: no hay ninguna escritura por segundo (S7).
-		const roundBefore = fixtures.snapshotHash(await fixtures.ownerGet(`rooms/${roomId}/round/hint`));
+		const roundBefore = fixtures.snapshotHash(await fixtures.ownerGet(`rooms/${roomId}/round/public`));
 		// La primera palabra dura 180 s para recibir a los dos jugadores, así que el tamaño
 		// cuantizado a dos decimales necesita unos segundos para mostrar que encoge.
 		await new Promise((done) => setTimeout(done, 4_000));
 		const after = await ana.page.locator("[data-round-flame]").evaluate((node) => ({ scale: Number(node.style.getPropertyValue("--flame-scale")), stage: node.dataset.flameStage }));
 		if (after.stage !== "ember") assert.ok(after.scale < flame.scale, `el fuego encoge con el reloj local (${flame.scale} -> ${after.scale})`);
-		assert.equal(fixtures.snapshotHash(await fixtures.ownerGet(`rooms/${roomId}/round/hint`)), roundBefore, "el fuego no escribe nada en la base");
+		assert.equal(fixtures.snapshotHash(await fixtures.ownerGet(`rooms/${roomId}/round/public`)), roundBefore, "el fuego no escribe nada en la base");
 		await ana.page.screenshot({ path: "/tmp/jla-live-flame-player-390x844.png", fullPage: true });
 		await projector.page.screenshot({ path: "/tmp/jla-live-flame-projector.png", fullPage: true });
 		// S22: con movimiento reducido no hay parpadeo ni destello; tamaño y color siguen.
@@ -586,63 +617,30 @@ try {
 		assert.match(await projector.page.locator("[data-round-ranking]").innerText(), new RegExp(`1\\. Ana · ${totalScore} puntos`, "u"));
 		await ana.page.screenshot({ path: "/tmp/jla-live-round-player-acumulado.png", fullPage: true });
 	});
-	await step("en los últimos cinco segundos el teléfono que no respondió ve la pista sin ver la solución", async () => {
-		// S17/S29: palabra corta (12 s) para que los últimos cinco segundos lleguen a los 7 s.
-		// Bruno no respondió esta ronda, así que es quien tiene que ver la pista marcada.
+	await step("S30: en los últimos cinco segundos no aparece ninguna pista", async () => {
+		// S30 reemplaza la pista automática (S17/S29): ni el teléfono que no respondió ni la
+		// pantalla pública marcan letras, y el anfitrión no escribe nada en `round/hint`.
 		const third = Object.values(expectedBoard.placements)[2];
-		const direction = (await import("../src/core/sopa.js")).directionById(third.direction);
-		const wordCells = Array.from({ length: third.normalized.length }, (_, index) => (third.start.row + direction.dr * index) * 12 + third.start.col + direction.dc * index);
-		const markedCells = (page) => page.evaluate(() => [...document.querySelectorAll("[data-round-cell]")]
-			.map((cell, index) => (cell.dataset.hint === "true" ? index : -1)).filter((index) => index >= 0));
 		await admin.locator("#round-word").selectOption(third.wordId);
 		await admin.locator("#round-duration").fill("12");
 		await admin.getByRole("button", { name: "Iniciar ronda" }).click();
 		await bruno.page.locator("[data-round-target]").filter({ hasText: third.normalized }).waitFor();
-		assert.equal(await bruno.page.locator("[data-hint=true]").count(), 0, "al abrir la palabra todavía no hay pista");
-		assert.equal(await fixtures.ownerGet(`rooms/${roomId}/round/hint`), null, "la pista no se escribe antes de los últimos cinco segundos");
-		// S29: al abrir la palabra quedan más de cinco segundos, así que la pista no puede existir.
 		const openedRound = await fixtures.ownerGet(`rooms/${roomId}/round/public`);
-		const remainingAtOpen = openedRound.openedAt + openedRound.durationMs - Date.now();
-		assert.ok(remainingAtOpen > 5_000, `al abrir la ronda quedan más de cinco segundos (${remainingAtOpen} ms)`);
-		// Una sola escritura del anfitrión a mitad de ronda: el servidor la valida y el jugador la ve.
-		await bruno.page.waitForFunction((expected) => {
-			const marked = [...document.querySelectorAll("[data-round-cell]")]
-				.map((cell, index) => (cell.dataset.hint === "true" ? index : -1)).filter((index) => index >= 0);
-			return marked.length >= 1 && marked.length <= 2 && marked.every((index) => expected.includes(index));
-		}, wordCells, { timeout: 20_000 });
-		// S29: la pista aparece recién cuando faltan cinco segundos, no antes.
-		const hintedRound = await fixtures.ownerGet(`rooms/${roomId}/round/public`);
-		const remainingAtHint = hintedRound.openedAt + hintedRound.durationMs - Date.now();
-		assert.ok(remainingAtHint <= 5_500, `la pista aparece en los últimos cinco segundos (${remainingAtHint} ms)`);
-		const hintOnPlayer = await markedCells(bruno.page);
-		assert.ok(hintOnPlayer.length >= 1 && hintOnPlayer.length <= 2, `una o dos celdas marcadas: ${hintOnPlayer.join(", ")}`);
-		assert.equal(hintOnPlayer.every((index) => wordCells.includes(index)), true, "sólo celdas de la palabra anunciada");
-		if (hintOnPlayer.length === 2) {
-			const [first, second] = hintOnPlayer.map((index) => wordCells.indexOf(index));
-			assert.ok(Math.abs(first - second) >= 2, "las dos celdas de la pista no son contiguas");
+		// Se espera hasta que falten unos tres segundos: con la pista vieja ya estaría marcada.
+		const lastSeconds = openedRound.openedAt + openedRound.durationMs - 3_000 - Date.now();
+		if (lastSeconds > 0) await new Promise((done) => setTimeout(done, lastSeconds));
+		const remaining = openedRound.openedAt + openedRound.durationMs - Date.now();
+		assert.ok(remaining <= 3_500 && remaining > 0, `la ronda sigue abierta en sus últimos segundos (${remaining} ms)`);
+		for (const page of [bruno.page, projector.page]) {
+			assert.equal(await page.locator("[data-hint=true]").count(), 0, "ninguna letra aparece marcada como pista");
+			assert.equal(await page.locator("[data-round-hint-note]").count(), 0, "no hay aviso de pista");
 		}
-		assert.equal(await bruno.page.locator("[data-reveal=true]").count(), 0, "la pista no es la solución revelada");
-		await bruno.page.locator("[data-round-hint-note]").filter({ hasText: "Pista de los últimos segundos" }).waitFor();
-		await projector.page.waitForFunction((expected) => {
-			const marked = [...document.querySelectorAll("[data-round-cell]")]
-				.map((cell, index) => (cell.dataset.hint === "true" ? index : -1)).filter((index) => index >= 0);
-			return marked.length >= 1 && marked.every((index) => expected.includes(index));
-		}, wordCells, { timeout: 20_000 });
-		assert.deepEqual(await markedCells(projector.page), hintOnPlayer, "la pantalla pública marca las mismas celdas");
-		const storedHint = await fixtures.ownerGet(`rooms/${roomId}/round/hint`);
-		assert.equal(typeof storedHint.at, "number", "la marca de la pista la pone el servidor");
-		assert.deepEqual([storedHint.cell0, storedHint.cell1].filter((cell) => Number.isInteger(cell)), hintOnPlayer);
-		assert.equal(storedHint.cell2, undefined, "nunca hay una tercera celda");
-		await bruno.page.screenshot({ path: "/tmp/jla-live-round-hint-player.png", fullPage: true });
-
-		// La pista desaparece cuando empieza la palabra siguiente: se archiva la ronda y se apaga.
+		assert.equal(await fixtures.ownerGet(`rooms/${roomId}/round/hint`), null, "el anfitrión no publica ninguna pista");
+		await bruno.page.screenshot({ path: "/tmp/jla-live-round-no-hint-player.png", fullPage: true });
 		const closeButton = admin.getByRole("button", { name: "Terminar la ronda ahora", exact: true });
 		if (await closeButton.isVisible()) await closeButton.click();
 		await admin.getByRole("button", { name: "Siguiente palabra", exact: true }).click();
 		await admin.locator("[data-round-progress]").filter({ hasText: "Palabra 4 de 10" }).waitFor();
-		await bruno.page.waitForFunction(() => document.querySelectorAll("[data-hint=true]").length === 0, null, { timeout: 10_000 });
-		assert.equal(await bruno.page.locator("[data-hint=true]").count(), 0, "la pista de la ronda archivada se apaga");
-		assert.equal(await bruno.page.locator("[data-round-hint-note]").isVisible(), false);
 	});
 	await step("expulsión libera cupo y no cambia la identidad expulsada al recargar", async () => {
 		const uid = await publicPlayerUid(bruno.page);

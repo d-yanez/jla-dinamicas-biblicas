@@ -261,6 +261,7 @@ export function roundRevealPath(roomId, field) {
  * Pista de los últimos segundos (S17, momento de S29): vive dentro de la ronda viva, así que
  * desaparece cuando la palabra termina y se archiva. La escribe sólo el anfitrión dueño, sólo
  * cuando quedan cinco segundos o menos y sólo con celdas de la solución privada.
+ * S30: la aplicación ya no publica pistas; el nodo y sus reglas quedan dormidos.
  */
 export function roundHintPath(roomId, field) {
 	const base = `${roundPath(roomId)}/hint`;

@@ -31,6 +31,20 @@ export function lineCells(start, end, size = LIVE_BOARD_SIZE) {
 }
 
 /**
+ * S30: lo que el arrastre muestra. Suma la línea entre los dos extremos a lo que el jugador ya
+ * tenía elegido, sin borrar nada ni tocar el arreglo original; devuelve `null` cuando el extremo
+ * no forma una línea recta con el inicial (o queda fuera del tablero), así la interfaz conserva
+ * la vista previa anterior en lugar de vaciar la selección.
+ */
+export function dragSelection(base, from, to, size = LIVE_BOARD_SIZE) {
+	const line = lineCells(from, to, size);
+	if (!line) return null;
+	const next = new Set(Array.isArray(base) ? base : []);
+	for (const index of line) next.add(index);
+	return [...next];
+}
+
+/**
  * S26: `{ ok: true, start, end }` si las celdas elegidas son exactamente una línea recta
  * contigua; si no, el error que se muestra y nada que enviar. Una sola celda nunca es una
  * línea, y las celdas repetidas cuentan una vez (deseleccionar no puede duplicar nada).

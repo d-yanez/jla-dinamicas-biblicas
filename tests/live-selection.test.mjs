@@ -5,7 +5,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { SELECTION_NOT_A_LINE, lineFromCells } from "../src/live/round/selection.js";
+import { SELECTION_NOT_A_LINE, dragSelection, lineFromCells } from "../src/live/round/selection.js";
 
 const SIZE = 12;
 const cell = (row, col) => row * SIZE + col;
@@ -112,4 +112,18 @@ test("celdas fuera del tablero o valores que no son celdas se rechazan", () => {
 	assert.equal(lineFromCells([cell(0, 0), cell(0, 1)], 12).ok, true);
 	assert.equal(lineFromCells([cell(0, 0), cell(0, 1)], 8).ok, true, "la fila 0 existe en 8x8");
 	assert.equal(lineFromCells([cell(11, 0), cell(11, 1)], 8).ok, false, "la fila 11 no existe en 8x8");
+});
+
+// S30: arrastrar nunca bloquea ni borra lo que el jugador ya eligió. El arrastre suma su línea a
+// la selección previa, cualquier letra (sea o no de la palabra) se puede elegir y un extremo que
+// no está alineado devuelve `null` para que la interfaz conserve lo que ya mostraba.
+test("el arrastre suma su línea a la selección previa sin borrarla", () => {
+	const before = [cell(5, 5), cell(9, 0)];
+	assert.deepEqual(new Set(dragSelection(before, cell(0, 0), cell(0, 3), SIZE)), new Set([...before, ...line({ row: 0, col: 0 }, { row: 0, col: 3 })]));
+	assert.deepEqual(new Set(dragSelection([], cell(4, 4), cell(1, 1), SIZE)), new Set(line({ row: 4, col: 4 }, { row: 1, col: 1 })), "diagonal hacia arriba");
+	assert.deepEqual(dragSelection([], cell(2, 2), cell(2, 2), SIZE), [cell(2, 2)], "volver a la letra inicial deja sólo esa letra elegida");
+	assert.deepEqual(new Set(dragSelection([cell(0, 1)], cell(0, 0), cell(0, 2), SIZE)), new Set(line({ row: 0, col: 0 }, { row: 0, col: 2 })), "las celdas repetidas cuentan una vez");
+	assert.equal(dragSelection(before, cell(0, 0), cell(1, 2), SIZE), null, "un extremo no alineado no cambia nada");
+	assert.equal(dragSelection(before, cell(0, 0), SIZE * SIZE, SIZE), null, "fuera del tablero no cambia nada");
+	assert.deepEqual(before, [cell(5, 5), cell(9, 0)], "la selección previa no se modifica");
 });
