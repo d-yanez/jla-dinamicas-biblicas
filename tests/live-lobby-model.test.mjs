@@ -271,7 +271,7 @@ test("el cliente no acepta un UID como argumento: lo toma de la sesión del SDK"
 	assert.match(String(client.message), /initializeApp|no es una función|undefined/u);
 });
 
-// --- modo público (T3): interruptor apagado, origen exacto y Google real ----
+// --- modo público (T3): interruptor encendido, origen exacto y Google real ----
 
 // Origen y ruta publicados del proyecto, tal como los documenta el README
 // (`https://d-yanez.github.io/jla-dinamicas-biblicas/`).
@@ -368,15 +368,29 @@ async function publicLiveConfig(overrides = {}) {
 	});
 }
 
-test("el interruptor público queda apagado y el sitio publicado falla cerrado", async () => {
+test("el interruptor público queda encendido y con publicEnabled false el sitio publicado falla cerrado", async () => {
 	const { LIVE_PUBLIC_ENABLED, LIVE_PAGES_BASE_PATH, LIVE_PAGES_ORIGIN, resolveLiveMode } = await loadConfig();
 	assert.equal(typeof resolveLiveMode, "function", "falta resolveLiveMode en config.js");
-	assert.equal(LIVE_PUBLIC_ENABLED, false, "el interruptor público debe quedar apagado en el repositorio");
+	assert.equal(LIVE_PUBLIC_ENABLED, true, "el interruptor público debe quedar encendido: el modo público ya se publicó");
 	assert.equal(LIVE_PAGES_ORIGIN, PAGES_ORIGIN);
 	assert.equal(LIVE_PAGES_BASE_PATH, PAGES_BASE_PATH);
-	const error = thrown(() => resolveLiveMode({ mode: "disabled", hostname: "d-yanez.github.io", origin: PAGES_ORIGIN, basePath: PAGES_BASE_PATH }));
+	const error = thrown(() => resolveLiveMode({ mode: "disabled", hostname: "d-yanez.github.io", origin: PAGES_ORIGIN, basePath: PAGES_BASE_PATH, publicEnabled: false }));
 	assert.equal(error?.code, LIVE_ERROR.productionDisabled);
 	assert.equal(error?.message, "El modo en vivo todavía no está habilitado");
+});
+
+test("con publicEnabled false las dos resoluciones públicas fallan cerradas con el mensaje del interruptor", async () => {
+	const { resolveLiveMode, resolvePublicLiveConfig } = await loadConfig();
+	const pages = { hostname: "d-yanez.github.io", origin: PAGES_ORIGIN, basePath: PAGES_BASE_PATH, projectId: "jla-dinamicas-biblicas" };
+	for (const [label, run] of [
+		["resolveLiveMode", () => resolveLiveMode({ mode: "disabled", ...pages, publicEnabled: false })],
+		["resolvePublicLiveConfig", () => resolvePublicLiveConfig({ ...pages, publicEnabled: false })],
+	]) {
+		const error = thrown(run);
+		assert.ok(error instanceof LiveError, `${label}: debió fallar cerrado`);
+		assert.equal(error.code, LIVE_ERROR.productionDisabled, `${label}: código estable`);
+		assert.equal(error.message, "El modo en vivo todavía no está habilitado", `${label}: mensaje exacto del interruptor apagado`);
+	}
 });
 
 test("el modo público sólo se resuelve con el interruptor encendido y el origen publicado exacto", async () => {
@@ -603,6 +617,7 @@ test("el cliente falla cerrado antes de tocar el SDK cuando el modo público est
 		hostname: "d-yanez.github.io",
 		origin: PAGES_ORIGIN,
 		basePath: PAGES_BASE_PATH,
+		publicEnabled: false,
 		role: "admin",
 		firebase: fake.sdk,
 	}).then(() => null, (caught) => caught);
