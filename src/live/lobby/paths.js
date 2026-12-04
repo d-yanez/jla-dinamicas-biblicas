@@ -71,6 +71,9 @@ export const CODE_COLLISION_RETRIES = 5;
 export const ROOM_STATUS = Object.freeze({
 	lobby: "LOBBY",
 	cancelled: "GAME_CANCELLED",
+	// S25: el anfitrión finalizó el juego. Es un camino de ida: no hay ronda nueva, no
+	// entra nadie y sólo queda borrar la partida entera.
+	finished: "FINISHED",
 });
 
 /** The twelve avatars the lobby accepts. The ids are stable, the glyph is a theme detail. */

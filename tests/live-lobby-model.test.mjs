@@ -19,6 +19,7 @@ import {
 	buildCloseUpdate,
 	buildCodeAttemptUpdate,
 	buildDemoGoogleIdToken,
+	buildFinishUpdate,
 	buildJoinUpdate,
 	buildJoinUrl,
 	buildKickUpdate,
@@ -33,6 +34,7 @@ import {
 	createCodeCandidates,
 	createLiveClient,
 	deriveRoster,
+	formatScore,
 	generateRoomCode,
 	isRoomExpired,
 	isSeat,
@@ -44,8 +46,10 @@ import {
 	liveRoomLinks,
 	lobbyCopy,
 	normalizeAlias,
+	podiumEntries,
 	prepareBoardArtifact,
 	reconnectBlockReason,
+	resultLine,
 	resolveLiveConfig,
 	roomExpiresAt,
 	seatCandidates,
@@ -176,16 +180,19 @@ test("el vencimiento sale del createdAt del servidor y el TTL constante", () => 
 	assert.equal(isRoomExpired({}, 10), true);
 });
 
-test("el motivo de bloqueo distingue cerrada, vencida y bloqueada", () => {
+test("el motivo de bloqueo distingue cerrada, finalizada, vencida y bloqueada", () => {
 	const fresh = { status: "LOBBY", locked: false, createdAt: 1_000, ttlMs: ROOM_TTL_MS };
 	assert.equal(joinBlockReason(fresh, 2_000), null);
 	assert.equal(joinBlockReason({ ...fresh, locked: true }, 2_000), "locked");
 	assert.equal(joinBlockReason({ ...fresh, status: "GAME_CANCELLED" }, 2_000), "cancelled");
+	// S25: una sala finalizada tiene su propio motivo, no se confunde con «cerrada».
+	assert.equal(joinBlockReason({ ...fresh, status: "FINISHED" }, 2_000), "finished");
 	assert.equal(joinBlockReason(fresh, 1_000 + ROOM_TTL_MS), "expired");
 	assert.equal(joinBlockReason(null, 2_000), "missing");
-	// Reconectar no se bloquea por el candado, sí por el cierre o el vencimiento.
+	// Reconectar no se bloquea por el candado, sí por el cierre, el final o el vencimiento.
 	assert.equal(reconnectBlockReason({ ...fresh, locked: true }, 2_000), null);
 	assert.equal(reconnectBlockReason({ ...fresh, status: "GAME_CANCELLED" }, 2_000), "cancelled");
+	assert.equal(reconnectBlockReason({ ...fresh, status: "FINISHED" }, 2_000), "finished");
 });
 
 test("la lista se ordena por butaca y los conectados cuentan UIDs únicos de miembros", () => {
@@ -759,13 +766,57 @@ test("la expulsión banea, libera la butaca y borra la membresía en una sola es
 	assert.equal(update["rooms/room-0001/members/uid-player"], null);
 });
 
-test("cerrar y bloquear escriben sólo metadatos del anfitrión", () => {
+test("cerrar, finalizar y bloquear escriben sólo metadatos del anfitrión", () => {
 	assert.deepEqual(buildCloseUpdate({ roomId: "room-0001" }), {
 		"rooms/room-0001/meta/status": "GAME_CANCELLED",
 		"rooms/room-0001/meta/locked": true,
 	});
+	// S25: finalizar es la misma escritura acotada, con el estado propio y el candado.
+	assert.deepEqual(buildFinishUpdate({ roomId: "room-0001" }), {
+		"rooms/room-0001/meta/status": "FINISHED",
+		"rooms/room-0001/meta/locked": true,
+	});
+	assert.equal(Object.keys(buildFinishUpdate({ roomId: "room-0001" })).length, 2, "no toca nada más que los dos metadatos");
+	assert.throws(() => buildFinishUpdate({ roomId: "a/b" }), TypeError);
+	assert.throws(() => buildFinishUpdate({}), TypeError);
 	assert.deepEqual(buildLockUpdate({ roomId: "room-0001", locked: true }), { "rooms/room-0001/meta/locked": true });
 	assert.throws(() => buildLockUpdate({ roomId: "room-0001", locked: "sí" }), TypeError);
+});
+
+test("el podio y la línea del jugador usan puestos compartidos y puntos de es-CL", () => {
+	const ranking = [
+		{ position: 1, uid: "ana", alias: "Ana", score: 3250 },
+		{ position: 2, uid: "beto", alias: "Beto", score: 1000 },
+		{ position: 3, uid: "caro", alias: "Caro", score: 550 },
+		{ position: 3, uid: "dani", alias: "Dani", score: 550 },
+		{ position: 5, uid: "eva", alias: "Eva", score: 0 },
+	];
+	// S25: el podio conserva los empates (dos terceros) y deja fuera la cuarta posición.
+	assert.deepEqual(podiumEntries(ranking).map((row) => row.uid), ["ana", "beto", "caro", "dani"]);
+	assert.deepEqual(podiumEntries([]), [], "sin jugadores no hay podio inventado");
+	assert.deepEqual(podiumEntries(null), []);
+	assert.deepEqual(podiumEntries(ranking.slice(0, 2)).map((row) => row.position), [1, 2], "con dos jugadores el podio tiene dos filas");
+	assert.equal(ranking.slice(0, 1).length, 1);
+	assert.deepEqual(podiumEntries([{ uid: "ana", alias: "Ana", score: 0 }]), [], "una fila sin posición no entra al podio");
+
+	// Línea exacta del jugador: puesto, total de participantes y puntaje con separador de miles.
+	assert.equal(resultLine({ ranking, uid: "ana" }), "Quedaste 1º de 5 · 3.250 puntos");
+	assert.equal(resultLine({ ranking, uid: "eva" }), "Quedaste 5º de 5 · 0 puntos");
+	assert.equal(
+		resultLine({ ranking: [{ position: 1, uid: "ana", alias: "Ana", score: 1 }], uid: "ana" }),
+		"Quedaste 1º de 1 · 1 punto",
+		"un solo punto va en singular",
+	);
+	assert.equal(resultLine({ ranking, uid: "nadie" }), null, "quien no está clasificado no recibe una línea inventada");
+	assert.equal(resultLine({ ranking: [], uid: "ana" }), null);
+	assert.equal(resultLine({ ranking: null, uid: "ana" }), null);
+	assert.equal(resultLine({ ranking, uid: "" }), null);
+	assert.equal(resultLine(), null);
+	assert.equal(resultLine({ ranking: [{ uid: "ana", score: 10 }], uid: "ana" }), null, "sin posición no hay línea");
+	assert.equal(formatScore(3250), "3.250");
+	assert.equal(formatScore(1_000_000), "1.000.000");
+	assert.equal(formatScore(-5), "0", "el puntaje negativo nunca se muestra");
+	assert.equal(formatScore(Number.NaN), "0");
 });
 
 test("presencia, espectador e intento usan el reloj del servidor", () => {

@@ -47,10 +47,40 @@ export function normalizeRanking(entries) {
 	return ranked;
 }
 
-function csvCell(value) {
-	const raw = String(value ?? "");
+function csvCell(value) {	const raw = String(value ?? "");
 	const safe = FORMULA_LEAD.test(raw) ? `'${raw}` : raw;
 	return NEEDS_QUOTES.test(safe) ? `"${safe.replace(/"/gu, '""')}"` : safe;
+}
+
+/**
+ * Podio (S25): las filas del ranking con posición 1 a 3, con sus empates. Una sala con menos
+ * de tres jugadores devuelve sólo las filas que tiene y una lista vacía no inventa puestos.
+ */
+export const PODIUM_SIZE = 3;
+
+export function podiumEntries(ranking) {
+	return (Array.isArray(ranking) ? ranking : []).filter((row) =>
+		Number.isInteger(row?.position) && row.position >= 1 && row.position <= PODIUM_SIZE);
+}
+
+const POINTS_FORMAT = new Intl.NumberFormat("es-CL", { maximumFractionDigits: 0 });
+
+/** Puntaje con el separador de miles de es-CL: 3250 se muestra «3.250» (S25). */
+export function formatScore(score) {
+	return POINTS_FORMAT.format(normalizeScore(score));
+}
+
+/**
+ * Línea del jugador (S25): «Quedaste 4º de 28 · 3.250 puntos», con «1º» y «1 punto» en
+ * singular. Sin identidad clasificada no hay línea: nunca se inventa un puesto.
+ */
+export function resultLine({ ranking, uid } = {}) {
+	const rows = Array.isArray(ranking) ? ranking : [];
+	if (rows.length === 0 || typeof uid !== "string" || uid.length === 0) return null;
+	const mine = rows.find((row) => row?.uid === uid);
+	if (!mine || !Number.isInteger(mine.position)) return null;
+	const points = normalizeScore(mine.score);
+	return `Quedaste ${mine.position}º de ${rows.length} · ${formatScore(points)} ${points === 1 ? "punto" : "puntos"}`;
 }
 
 /**

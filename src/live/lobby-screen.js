@@ -3,8 +3,8 @@ import { createLobbyView } from "../ui/live-lobby.js";
 import { toHash } from "../core/router.js";
 import {
 	createLiveClient, createJoinQrDataUrl, hostAllowlistMessage, hostReadyMessage, liveRoomLinks,
-	prepareBoardArtifact, resolveLiveMode, isRoomId, buildCumulativeRanking, buildRankingCsv, LIVE_ERROR,
-	chooseHostBoard, mergeLiveRound, ownReceiptEntry, receiptsByUid,
+	prepareBoardArtifact, resolveLiveMode, isRoomId, buildCumulativeRanking, LIVE_ERROR, ROOM_STATUS,
+	chooseHostBoard, mergeLiveRound, ownReceiptEntry, podiumEntries, receiptsByUid, resultLine,
 } from "./lobby/index.js";
 import { HOST_SIGN_IN_TIMEOUT_MS, OPERATION_TIMEOUT_MS } from "./lobby/timeouts.js";
 
@@ -119,23 +119,37 @@ export function renderLobbyScreen({ role, params, setup }) {
 				? "No había pantallas públicas ocupadas."
 				: `Se liberaron ${released} pantalla(s) pública(s). Recargá esa pantalla para volver a entrar.`);
 		}),
-		// S12: el ranking se descarga al equipo y sólo después, con confirmación explícita, se
-		// borra la partida entera (sala, código e índice) en una sola escritura.
-		end: () => run(async (alive) => {
+		// S25: el anfitrión finaliza el juego en cualquier momento. Con una ronda viva primero la
+		// cierra (reloj del servidor) y la archiva, para que los aciertos ya acreditados cuenten;
+		// recién entonces la sala pasa a FINISHED. No hay descarga de CSV.
+		finishGame: () => run(async (alive) => {
 			if (!room) return;
-			const filename = `jla-live-ranking-${room.code}.csv`;
-			view.downloadRanking(filename, buildRankingCsv(cumulativeRanking()));
-			const confirmed = globalThis.confirm?.(
-				`El ranking se descargó como ${filename}. ¿Borrar ahora todos los datos de la partida (sala, código y puntajes)?`,
-			);
-			if (!confirmed) {
-				view.say("El ranking se descargó. La partida sigue guardada: podés terminar y borrar cuando quieras.");
-				return;
+			const confirmed = globalThis.confirm?.("¿Finalizar el juego y mostrar los resultados?");
+			if (!confirmed) return;
+			const current = room;
+			if (roundSnapshot) {
+				if (typeof roundSnapshot.closedAt !== "number") await client.closeRound(current.roomId);
+				if (!alive()) return;
+				await client.archiveRound(current.roomId);
+				if (!alive()) return;
 			}
-			const result = await client.deleteRoom({ roomId: room.roomId, code: room.code });
+			clearHintTimer();
+			hintScheduleKey = undefined;
+			await client.finishGame(current.roomId);
+			if (!alive()) return;
+			view.say("Juego finalizado. La pantalla pública muestra el podio y cada teléfono su puesto.");
+		}),
+		// S25/S12: después de finalizar (o en cualquier momento) se borra la partida entera
+		// —sala, código y puntajes— en una sola escritura, sin descarga previa.
+		deleteGame: () => run(async (alive) => {
+			if (!room) return;
+			const confirmed = globalThis.confirm?.("¿Borrar la partida? Se eliminan la sala, el código y los puntajes.");
+			if (!confirmed) return;
+			const current = room;
+			const result = await client.deleteRoom({ roomId: current.roomId, code: current.code });
 			if (!alive()) return;
 			block(result.deleted
-				? "La partida terminó y se borraron los datos de la sala y sus puntajes."
+				? "La partida se borró: sala, código y puntajes eliminados."
 				: "La partida ya estaba borrada.");
 		}),
 		kick: (uid, alias) => { if (confirm(`¿Expulsar a ${alias} de esta sala?`)) void run(async () => { await client.kick(room.roomId, uid); view.say("Participante expulsado; el cupo quedó libre."); }); },
@@ -302,6 +316,30 @@ export function renderLobbyScreen({ role, params, setup }) {
 		return buildCumulativeRanking({ archives: cumulativeArchives(), roster: snapshot?.roster ?? [] });
 	}
 
+	/** Ranking de los resultados: cada fila con el avatar que sólo el roster conoce (S25). */
+	function resultsRanking(ranking) {
+		const avatars = new Map((snapshot?.roster ?? []).map((person) => [person.uid, person.avatar]));
+		return ranking.map((row) => ({ ...row, avatar: avatars.get(row.uid) ?? "" }));
+	}
+
+	/**
+	 * Fase de resultados (S25): el jugador termina en el agradecimiento con su puesto y su
+	 * puntaje (S16, sin contenido vivo); la pantalla pública y el anfitrión ven el podio y el
+	 * ranking completo. No es terminal para el anfitrión ni para la pantalla: el borrado de la
+	 * partida sigue disponible y, al borrarla, la pantalla pública pasa al agradecimiento.
+	 */
+	function showResults() {
+		if (disposed || terminal || !room) return;
+		const ranking = resultsRanking(cumulativeRanking());
+		if (ranking.some((row) => row.score > 0)) lastRanking = ranking;
+		if (role === "player") {
+			terminal = true;
+			view.finished({ message: null, score: resultLine({ ranking, uid: client?.uid?.() }) });
+			return;
+		}
+		view.results({ ranking, podium: podiumEntries(ranking) });
+	}
+
 	function showCumulative() {
 		if (disposed || terminal) return;
 		const ranking = cumulativeRanking();
@@ -431,6 +469,9 @@ export function renderLobbyScreen({ role, params, setup }) {
 		stops.add(client.subscribeLobby(roomId, (state) => {
 			if (disposed || terminal) return;
 			snapshot = state; view.draw(state, client.uid()); showScores(); showCumulative();
+			// S25: con la sala finalizada se muestran los resultados y cada cambio de roster o de
+			// archivo los vuelve a pintar. No es terminal: el anfitrión todavía borra la partida.
+			if (state.status === ROOM_STATUS.finished) { showResults(); return; }
 			if (state.status === "GAME_CANCELLED") {
 				if (role !== "player" && role !== "viewer") view.say("El administrador cerró la sala.");
 				else finish("El administrador cerró la sala.");
@@ -451,7 +492,8 @@ export function renderLobbyScreen({ role, params, setup }) {
 		stops.add(client.subscribeRoundArchives(roomId, (value) => {
 			archives = value ?? {};
 			showCumulative();
-			if (!roundSnapshot) applyReveal();
+			if (snapshot?.status === ROOM_STATUS.finished) showResults();
+			else if (!roundSnapshot) applyReveal();
 		}, reportError));
 		stops.add(client.subscribeRoundReveal(roomId, (value) => {
 			if (disposed || terminal) return;

@@ -256,7 +256,8 @@ reservan de a uno, así que abrir más pestañas no aumenta el cupo (la cuarta p
 «pantalla pública completa»). En el sitio publicado, el anfitrión que entra con su cuenta de
 Google autorizada lee «Anfitrión autorizado» (la frase «Cuenta demo autorizada» queda sólo para
 el emulador). El anfitrión puede bloquear el ingreso,
-expulsar, liberar pantallas públicas, terminar y borrar la partida y jugar **hasta diez rondas
+expulsar, liberar pantallas públicas, **finalizar el juego** en cualquier momento y, ya en los
+resultados, **borrar la partida**, y jugar **hasta diez rondas
 seguidas en la misma sala**: una palabra del tablero aprobado por ronda, duración editable (30 s
 incluidos), cada palabra una sola vez. Entre rondas se ve el **ranking acumulado parcial** (también
 en la pantalla pública) y cada jugador ve su puesto y su puntaje. Corre **únicamente** contra
@@ -271,11 +272,19 @@ las diez palabras de S20 en Fácil generadas al momento; en los tres casos apare
 QR y el resumen del tablero. Aprobar un tablero en el configurador también lo guarda en la cuenta
 (`hostBoards/<uid>`, ver «Los datos») en el siguiente ingreso del anfitrión.
 
-**Fin de partida sin datos que sobren (S12).** El botón **Terminar y borrar la partida** primero
-descarga el ranking final (`posicion,alias,puntaje`, CSV UTF-8 con BOM para Excel, con `'` delante
-de las celdas que empezarían con `=`, `+`, `-`, `@`, tabulación o retorno) y, sólo después de una
-confirmación explícita, borra en **una sola escritura** la sala, su código y la entrada de índice
-del anfitrión. El archivo se arma en el navegador: no hay red ni servicio adicional. Spark no tiene
+**Finalizar y borrar sin datos que sobren (S12, S25).** **Finalizar juego** está disponible para
+el anfitrión autorizado en cualquier momento, también a mitad de ronda: si hay una ronda viva
+primero la cierra con el reloj del servidor y la archiva —así cuentan los aciertos ya
+acreditados— y recién entonces la sala pasa a `FINISHED` y queda bloqueada (`meta/status` y
+`meta/locked` en una sola escritura; el servidor sólo lo acepta del anfitrión dueño, de la lista
+blanca, con la sala en `LOBBY` y sin ronda viva). La pantalla pública y la del anfitrión muestran
+**Resultados finales**: podio de los tres primeros (empates incluidos) y ranking completo con el
+puntaje en formato es-CL; cada teléfono termina en el agradecimiento con «Quedaste 4º de 28 ·
+3.250 puntos» (S16: sin grilla, palabra, reloj, fuego, QR ni código en pantalla). Después,
+**Borrar partida** pide confirmación y borra en **una sola escritura** la sala, su código y la
+entrada de índice del anfitrión. Ya **no hay descarga de CSV**: la decisión de S12 de borrar todo
+sigue vigente y el cálculo del ranking permanece en `buildRankingCsv` para el escenario de carga.
+Spark no tiene
 limpieza programada del servidor (Cloud Functions exige Blaze), así que además cada vez que el
 anfitrión crea una sala se barre **su propio** índice: se borran las salas propias vencidas (sala,
 código e índice) y se podan las entradas cuyo índice quedó sin sala. El barrido es acotado y de
@@ -300,7 +309,7 @@ que una pantalla recargada —con un UID anónimo nuevo— no quede sin cupo.
    La cuenta demo debe estar autorizada.
 3. Copiá el enlace o QR de seis dígitos y abrilo en otro perfil/navegador **del mismo equipo**.
    Elegí alias y avatar. El administrador ve el roster y puede bloquear nuevos ingresos, expulsar,
-   liberar pantallas públicas o terminar y borrar la partida (con descarga previa del ranking); el
+   liberar pantallas públicas, finalizar el juego y —ya en los resultados— borrar la partida; el
    jugador conserva su lugar tras recargar. **Abrir pantalla pública** abre la vista
    de solo lectura en otra sesión. El proyector no usa el PIN clásico ni muestra soluciones
    privadas: sólo la ubicación que el anfitrión revela cuando la palabra ya terminó.
@@ -394,10 +403,12 @@ Las reglas reales siguen deny-all. El test integral reproducible (emuladores exc
 Playwright y Chrome instalados) es `node tests/live-lobby-ui-browser.mjs` dentro de
 `firebase emulators:exec --only auth,database --project demo-jla-live-lobby` desde
 `firebase/live/`; comprueba las tres vistas, QR, ingreso, presencia, dos rondas seguidas con
-ranking acumulado parcial, recarga, expulsión y cierre.
-Al terminar la partida el ranking se descarga y la sala se borra: participantes y pantalla pública
-muestran el final con «¡Gracias por tu participación!» y «La partida terminó» (o «el anfitrión
-liberó esta pantalla pública»), sin enlaces de salida.
+ranking acumulado parcial, recarga, expulsión, finalización con podio y borrado sin descarga.
+El anfitrión finaliza el juego cuando quiere (también a mitad de ronda): la pantalla pública muestra
+el podio y el ranking completo, cada teléfono su puesto y su puntaje, y **Borrar partida** borra la
+sala sin descarga. Al borrarla, participantes y pantalla pública quedan en el agradecimiento con
+«¡Gracias por tu participación!» y «La partida terminó» (o «el anfitrión liberó esta pantalla
+pública»), sin enlaces de salida.
 La validación de seguridad independiente sigue pendiente: estos resultados locales **no**
 autorizan publicar reglas ni conectar participantes físicos.
 
@@ -485,8 +496,8 @@ se carga con `import()` dinámico sólo al crear el cliente.
 | `joinRoom({ code, alias, avatar })` | butaca + membresía atómicas, con reintento acotado de butaca |
 | `joinViewer({ code })` | espectador sin butaca |
 | `registerPresence(roomId)` | `onDisconnect` antes de estar online; devuelve `{ connectionId, clear() }` |
-| `setLocked(roomId, bool)` / `kick(roomId, uid)` / `close(roomId)` | administración: expulsión = ban + butaca liberada + membresía borrada, todo junto |
-| `deleteRoom({ roomId, code })` | fin de partida: sala, código e índice del anfitrión en una sola escritura; idempotente |
+| `setLocked(roomId, bool)` / `kick(roomId, uid)` / `close(roomId)` / `finishGame(roomId)` | administración: expulsión = ban + butaca liberada + membresía borrada, todo junto; `finishGame` cierra la partida (sólo el anfitrión) |
+| `deleteRoom({ roomId, code })` | fin de partida: sala, código e índice del anfitrión en una sola escritura, idempotente y sin descarga |
 | `releaseViewers(roomId)` | libera los tres cupos públicos con sus registros (sólo el anfitrión) |
 | `clearStaleCodeAttempt()` | descarta el intento propio vencido (más de 20 s) con su código reclamado |
 | `startRound(roomId, { wordId, durationMs })` | abre una ronda con una palabra no usada del tablero aprobado (máximo diez por sala) |
@@ -496,8 +507,9 @@ se carga con `import()` dinámico sólo al crear el cliente.
 | `submitAnswer(roomId, start, end)` / `roundScore(round, receipt)` | intento + comprobante propios y puntaje derivado del tiempo del servidor |
 | `listRoundWords(roomId)` | palabras del tablero con `used: true|false` (sólo el anfitrión) |
 | `subscribeRound` / `subscribeRoundArchives` / `subscribeOwnReceipt` / `subscribeRoundReceipts` | ronda viva, ranking acumulado (todos los roles), comprobante propio y comprobantes de la ronda para el anfitrión |
-| `buildRankingCsv(entries)` | CSV del ranking (BOM, acentos, empates, sin fórmulas): arma el archivo en el navegador |
-| `buildCumulativeRanking({ archives, roster })` | ranking acumulado con posiciones compartidas en empate; suma sólo comprobantes del servidor |
+| `buildRankingCsv(entries)` | CSV del ranking (BOM, acentos, empates, sin fórmulas): cálculo puro que usa el escenario de carga; la interfaz ya no descarga archivos (S25) |
+| `buildFinishUpdate({ roomId })` / `buildCumulativeRanking({ archives, roster })` | fin de juego (`FINISHED` + candado) y ranking acumulado con posiciones compartidas en empate; suma sólo comprobantes del servidor |
+| `podiumEntries(ranking)` / `resultLine({ ranking, uid })` | podio de los tres primeros con empates y línea «Quedaste 4º de 28 · 3.250 puntos» (es-CL) |
 | `subscribeLobby(roomId, cb)` / `subscribeOwnMember` / `subscribePresence` | devuelven `unsubscribe`. Tres listeners acotados, nunca sobre la raíz |
 | `dispose()` | cierra listeners y la app del SDK |
 | `liveRoomLinks({ mode, origin, basePath, code })` | enlace de ingreso y de pantalla según el modo: emulador con `?modo=emulador`, público en el sitio publicado |
@@ -654,7 +666,8 @@ y la presencia de los 31 participantes, se juegan **diez rondas seguidas en la m
 palabra por ronda de 30 s, los 30 envíos por ronda, cierre y archivo del anfitrión; la primera
 ronda con 15 aciertos al primer intento y 15 con un reintento previo), el **jugador 31 recibe
 `LIVE_ROOM_FULL`**, una palabra repetida se rechaza con `LIVE_WORD_ALREADY_USED`, una ronda once con
-`LIVE_ROUNDS_EXHAUSTED` y el fin de partida descarga el **ranking acumulado** y borra todo. Son 872
+`LIVE_ROUNDS_EXHAUSTED` y el fin de partida arma el **ranking acumulado** en memoria y borra todo
+(sin descargar ningún archivo: el escenario de carga también usa `buildRankingCsv`). Son 872
 afirmaciones: butacas distintas (0..29), cero membresías duplicadas, cada comprobante puntuado una
 sola vez por ronda, cada ronda archivada en su índice con sus 30 comprobantes, sala/código/índice
 inexistentes después del borrado y 0 B guardados. Toda espera tiene vencimiento, así que la corrida
