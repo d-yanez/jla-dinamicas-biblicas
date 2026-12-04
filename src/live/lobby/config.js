@@ -35,11 +35,11 @@ export const LIVE_EMULATOR_CONFIG = Object.freeze({
 });
 
 /**
- * Interruptor de compilación del modo público. **Apagado en el repositorio**: es el único
- * lugar donde se habilita el modo público, y sólo cuando el propietario lo decida después
- * de los pasos manuales documentados en el README.
+ * Interruptor de compilación del modo público. **Encendido**: el sitio publicado ya se habilitó.
+ * Es el único lugar donde se enciende o se apaga el modo público. Volver a `false` es la
+ * reversión del lado del cliente (README: «Modo público»); no cambia las reglas desplegadas.
  */
-export const LIVE_PUBLIC_ENABLED = false;
+export const LIVE_PUBLIC_ENABLED = true;
 
 /**
  * Sitio publicado del proyecto. El modo público exige este origen **y** esta ruta exactos

@@ -90,7 +90,7 @@ El proyecto independiente `jla-dinamicas-biblicas` ya tiene **Firebase habilitad
 
 La app web tiene el ID `1:782246546380:web:f3ea59bb8563683f63ab69`. Este identificador es público y no es una credencial administrativa. Realtime Database ya existe en `us-central1`, con URL real `https://jla-dinamicas-biblicas-default-rtdb.firebaseio.com`. La consulta de reglas publicadas devolvió `.read: false` y `.write: false`, y una lectura anónima recibió `401 Permission denied`; ambas comprobaciones fueron ejecutadas por la sesión principal, sin escribir datos. La revisión independiente comparó los seis campos públicos de `firebase/client-config.public.json` contra la configuración real descargada del SDK (7/7 verificaciones estructurales), pero no pudo ejecutar comprobaciones de red bajo las restricciones de su rol. La segunda consulta independiente de facturación también quedó sin prueba por cuota; la lectura posterior a agregar Firebase de la sesión principal dio `billingEnabled: false`, y la consola mostrada por el propietario indica Spark. No es una aprobación de seguridad de todo el multijugador.
 
-`firebase/client-config.public.json` contiene solo la configuración pública del cliente (incluida la API key pública del SDK), no tokens, contraseñas ni credenciales administrativas. El archivo todavía **no conecta la aplicación al servicio real**. Anonymous Authentication está habilitada, pero las reglas reales siguen deny-all: la autorización de salas de producción y el juego en línea siguen pendientes.
+`firebase/client-config.public.json` contiene solo la configuración pública del cliente (incluida la API key pública del SDK), no tokens, contraseñas ni credenciales administrativas. Es el archivo que usa el **modo público** del lobby cuando el sitio se sirve desde Pages (ver «Modo público: encendido y publicado»). Anonymous Authentication está habilitada, pero las reglas desplegadas hoy siguen deny-all hasta desplegar `firebase/live/database.rules.json`: la autorización de salas de producción y el juego en línea siguen pendientes de ese despliegue.
 
 La primera base ya fue creada. Estos pasos documentan su configuración inicial; **no vuelvas a crear otra instancia**:
 
@@ -452,7 +452,7 @@ de escritura en un padre concede también las escrituras hijas, el borrado de la
 `!newData.exists()`: el anfitrión sólo puede borrar hojas de **su propia** sala, nunca escribir
 datos nuevos en ella.
 
-### Modo público: preparado y apagado hoy (T3)
+### Modo público: encendido y publicado (T3/T7)
 
 El lobby tiene **exactamente dos modos**, decididos en un solo lugar (`src/live/lobby/config.js`).
 
@@ -465,12 +465,14 @@ El lobby tiene **exactamente dos modos**, decididos en un solo lugar (`src/live/
   los emuladores**, y el anfitrión entra con Google real: `signInWithPopup` y, si el navegador
   lo bloquea (móvil), `signInWithRedirect`. Jugadores y pantallas públicas siguen siendo
   anónimos en los dos modos.
-- **Hoy está apagado**: el interruptor vale `false` en el repositorio, así que el sitio
-  publicado falla cerrado con «El modo en vivo todavía no está habilitado». Ningún enlace
-  habilita el modo público: no hay parámetro que lo fuerce, y otro origen, otra ruta, el
-  proyecto demo o un host local fallan cerrados con su propio mensaje.
+- **Hoy está encendido**: el interruptor vale `true` en el repositorio (`src/live/lobby/config.js`),
+  así que el sitio publicado resuelve el modo público. Ningún enlace habilita el modo público: no
+  hay parámetro que lo fuerce, y otro origen, otra ruta, el proyecto demo o un host local fallan
+  cerrados con su propio mensaje. El interruptor sigue siendo el único punto de decisión: con
+  `LIVE_PUBLIC_ENABLED = false` el sitio vuelve a fallar cerrado con «El modo en vivo todavía no
+  está habilitado».
 
-Antes de encenderlo, la persona dueña del proyecto completa estos pasos **manuales** (el código
+Antes de encenderlo, la persona dueña del proyecto completó estos pasos **manuales** (el código
 no los hace y nunca escribe una lista de permisos):
 
 1. **Proveedor Google**: consola de Firebase → Authentication → *Sign-in method* → Google →
@@ -480,12 +482,36 @@ no los hace y nunca escribe una lista de permisos):
 3. **Lista de anfitriones**: Realtime Database → *Datos* → crear `allowlist/<UID>` con el valor
    `true` por cada cuenta que pueda crear salas. El UID lo muestra la propia pantalla cuando la
    cuenta no está autorizada; la aplicación no se auto-habilita.
-4. **Interruptor**: recién entonces poner `LIVE_PUBLIC_ENABLED = true` en
-   `src/live/lobby/config.js`.
+4. **Interruptor**: poner `LIVE_PUBLIC_ENABLED = true` en `src/live/lobby/config.js` (es el valor
+   comprometido hoy).
 
 Las reglas del servidor no cambian: siguen exigiendo `allowlist/<uid> === true` y el proveedor
-`google.com` para crear salas, y siguen negando todo a participantes y pantallas. Encender el
-interruptor **no** publica reglas ni despliega nada.
+`google.com` para crear salas, y siguen negando todo a participantes y pantallas. El interruptor no
+publica reglas ni despliega el sitio: son dos despliegues distintos.
+
+#### Reglas desplegadas y reversión
+
+El modo público está **encendido en el código**; las reglas del servidor se despliegan aparte, desde
+`firebase/live` hacia el proyecto real `jla-dinamicas-biblicas`:
+
+```bash
+cd firebase/live
+../spark-proof/node_modules/.bin/firebase deploy --only database --project jla-dinamicas-biblicas
+```
+
+La reversión tiene dos mitades, y se aplican las dos:
+
+1. **Reglas cerradas**: `firebase/live/database.rules.deny-all.json`
+   (`{"rules": {".read": false, ".write": false}}`) es el archivo de vuelta atrás. Para desplegarlo,
+   apuntar temporalmente `database.rules` de `firebase/live/firebase.json` a ese archivo y correr el
+   mismo `firebase deploy --only database --project jla-dinamicas-biblicas`; o pegar su contenido en
+   la **consola** → Realtime Database → *Reglas* → *Publicar*. Después se restaura
+   `"rules": "database.rules.json"` para que el repositorio siga apuntando a las reglas de trabajo.
+2. **Cliente**: revertir el commit que puso `LIVE_PUBLIC_ENABLED = true`, con lo que el sitio
+   publicado vuelve a fallar cerrado, y republicar el sitio (Pages publica desde `main`).
+
+Con las dos mitades aplicadas el servicio real queda cerrado para todos, que es el estado anterior
+a la publicación.
 
 #### Enlaces y textos por modo (T4)
 
@@ -501,7 +527,7 @@ enlace visible como el QR del anfitrión:
 - El modo público **nunca** comparte loopback ni `?modo=emulador`: usa el origen y la ruta
   publicados que ya exigió la configuración, así que el enlace se puede abrir desde un teléfono y
   el QR codifica exactamente ese enlace (S9). El modo emulador conserva su enlace de siempre.
-- El modo sin resolver (interruptor apagado) no arma enlaces.
+- El modo sin resolver (con el interruptor apagado, p. ej. al revertir) no arma enlaces.
 - Los textos salen de `lobbyCopy(mode)` (`src/live/lobby/copy.js`): el emulador mantiene «Piloto
   local · Firebase emulado», su aviso de localhost y **Entrar como administrador de prueba**; el
   sitio publicado usa texto neutro, sin «emulado», y el anfitrión ve **Entrar con Google**.
@@ -509,13 +535,16 @@ enlace visible como el QR del anfitrión:
   campo de sólo lectura con el botón **Copiar UID** y el paso manual; la aplicación nunca escribe
   la lista. En el emulador se conserva el mensaje del sembrado local.
 
-`node tests/live-public-browser.mjs` comprueba esto **sin encender el interruptor ni tocar
-Firebase real**: intercepta con Playwright el origen publicado, sirve el build local y verifica
-que (a) las rutas Live fallan cerradas con «El modo en vivo todavía no está habilitado» y no piden
-ningún recurso de Firebase ni de Google, (b) la portada y los juegos clásicos siguen funcionando en
-ese origen sin cargar el SDK (S5), (c) los textos públicos y el UID copiable, (d) el QR codifica
-exactamente el enlace publicado y (e) 360x640 y 390x844 no desbordan. Las comprobaciones de móvil en
-emulador (ingreso y ronda) viven en `tests/live-lobby-ui-browser.mjs`.
+`node tests/live-public-browser.mjs` comprueba esto **sin tocar Firebase real**: intercepta con
+Playwright el origen publicado, sirve el checkout local y reescribe sólo en la prueba la respuesta
+de `src/live/lobby/config.js` para que el interruptor llegue apagado al navegador (no hay override
+de producción ni parámetro de enlace) y verifica que (a) las rutas Live fallan cerradas con «El modo
+en vivo todavía no está habilitado» y no piden ningún recurso de Firebase ni de Google —todo pedido
+a `firebaseio.com`, `firebaseapp.com`, `googleapis.com`, `gstatic.com` o `google.com` se aborta y se
+informa como fallo—, (b) la portada y los juegos clásicos siguen funcionando en ese origen sin
+cargar el SDK (S5), (c) los textos públicos y el UID copiable, (d) el QR codifica exactamente el
+enlace publicado y (e) 360x640 y 390x844 no desbordan. Las comprobaciones de móvil en emulador
+(ingreso y ronda) viven en `tests/live-lobby-ui-browser.mjs`.
 
 ### Carga y cuotas Spark (evidencia local)
 
@@ -620,8 +649,9 @@ presencia y membresías al ingresar.
   hardware real**: anfitrión, jugadores, proyector, reconexión y carga de 30 participantes en
   dispositivos físicos siguen pendientes (T6). Los límites de Spark tienen una medición local
   acotada («Carga y cuotas Spark»), no una prueba de red real.
-- Sin despliegue: el modo público está preparado pero falla cerrado; no se leen credenciales,
-  configuración privada ni logs de autenticación.
+- Sin despliegue todavía desde esta unidad: el modo público ya está encendido en el código y las
+  reglas se despliegan con el comando documentado; hasta ese despliegue el servicio real sigue
+  deny-all. El cliente no lee credenciales, configuración privada ni logs de autenticación.
 
 ### Diagnóstico del ciclo de vida (sólo emulador)
 

@@ -1,23 +1,29 @@
 #!/usr/bin/env node
-// Prueba del sitio publicado **sin** habilitar el modo público ni tocar Firebase real.
+// Prueba del sitio publicado **sin** tocar Firebase real ni Google.
 //
 //   node tests/live-public-browser.mjs
 //
 // El modo público se resuelve por origen y ruta exactos más el interruptor de compilación
-// (`LIVE_PUBLIC_ENABLED`, hoy `false`). Este archivo intercepta con Playwright el origen
-// publicado `https://d-yanez.github.io/jla-dinamicas-biblicas/`, sirve el build local desde
-// el repositorio y comprueba, contra la red observada:
+// (`LIVE_PUBLIC_ENABLED`, **`true`** en el repositorio desde la publicación). Este archivo
+// intercepta con Playwright el origen publicado `https://d-yanez.github.io/jla-dinamicas-biblicas/`,
+// sirve el checkout local desde el repositorio y, para probar el camino fallido sin encender nada,
+// reescribe **sólo en la prueba** la respuesta de `src/live/lobby/config.js` para que el
+// interruptor llegue al navegador apagado (no hay override de producción ni parámetro de enlace).
+// Después comprueba, contra la red observada:
 //
-// 1. Las rutas Live del sitio publicado fallan cerradas con el mensaje del interruptor
-//    apagado y **no piden** ningún recurso de Firebase ni de Google.
+// 1. Con el interruptor apagado, las rutas Live del sitio publicado fallan cerradas con el mensaje
+//    del interruptor y **no piden** ningún recurso de Firebase ni de Google; con el interruptor
+//    encendido ninguna comprobación de este archivo abre el SDK, y todo pedido a
+//    firebaseio.com, firebaseapp.com, googleapis.com, gstatic.com o google.com se aborta y se
+//    informa como fallo si alguno hubiera salido.
 // 2. La portada y los juegos clásicos siguen funcionando en ese origen sin cargar el SDK.
 // 3. Los textos del modo público son neutros, el anfitrión entra con Google y la cuenta no
 //    autorizada muestra su UID con un botón de copiar.
 // 4. El QR del modo público codifica exactamente el enlace de ingreso publicado.
 // 5. 360x640 y 390x844 no desbordan horizontalmente en la vista fallida.
 //
-// No se enciende el interruptor, no se publica nada y ningún pedido sale de la máquina:
-// todo lo que no sea el sitio interceptado se aborta y se informa como fallo.
+// No se publica nada y ningún pedido sale de la máquina: todo lo que no sea el sitio
+// interceptado se aborta y se informa como fallo.
 
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
@@ -31,6 +37,11 @@ const SITE = `${SITE_ORIGIN}${BASE_PATH}`;
 const DISABLED_MESSAGE = "El modo en vivo todavía no está habilitado";
 // Endpoints reales del SDK y servicios de Google; nunca el módulo local `lobby/firebase.js`.
 const FORBIDDEN = /(?:firebaseio\.com|firebaseapp\.com|googleapis\.com|gstatic\.com|google\.com|jla-live-firebase\.js)/iu;
+// Hosts que se abortan explícitamente, uno por uno, antes de resolver el pedido local.
+const FORBIDDEN_HOSTS = /^(?:[\w-]+\.)*(?:firebaseio\.com|firebaseapp\.com|googleapis\.com|gstatic\.com|google\.com)$/iu;
+const PUBLIC_CONFIG_PATH = "/src/live/lobby/config.js";
+const PUBLIC_SWITCH_ON = "export const LIVE_PUBLIC_ENABLED = true;";
+const PUBLIC_SWITCH_OFF = "export const LIVE_PUBLIC_ENABLED = false;";
 const MIME = {
 	".html": "text/html; charset=utf-8",
 	".js": "text/javascript; charset=utf-8",
@@ -56,10 +67,26 @@ async function step(name, run) {
 	console.log(`ok - ${name}`);
 }
 
+/** Copia servida con el interruptor apagado: reescritura de la prueba, nunca del repositorio. */
+function withPublicSwitchOff(target, body) {
+	if (target !== PUBLIC_CONFIG_PATH) return body;
+	const text = body.toString("utf8");
+	if (!text.includes(PUBLIC_SWITCH_ON)) {
+		problems.push(`${PUBLIC_CONFIG_PATH}: no se encontró el interruptor encendido para apagarlo en la prueba`);
+		return body;
+	}
+	return Buffer.from(text.replace(PUBLIC_SWITCH_ON, PUBLIC_SWITCH_OFF), "utf8");
+}
+
 /** Sirve el build local bajo el origen publicado; aborta y registra cualquier otro pedido. */
 async function servePublishedSite(route) {
 	const url = new URL(route.request().url());
 	const path = decodeURIComponent(url.pathname);
+	if (FORBIDDEN_HOSTS.test(url.hostname)) {
+		external.push(url.href);
+		await route.abort();
+		return;
+	}
 	if (url.origin !== SITE_ORIGIN || !path.startsWith(BASE_PATH)) {
 		external.push(url.href);
 		await route.abort();
@@ -78,7 +105,7 @@ async function servePublishedSite(route) {
 		return;
 	}
 	try {
-		const body = await readFile(file);
+		const body = withPublicSwitchOff(target, await readFile(file));
 		served.push(url.href);
 		await route.fulfill({
 			status: 200,
@@ -233,7 +260,7 @@ try {
 	});
 
 	assert.deepEqual(problems, [], `errores de página: ${problems.join(" | ")}`);
-	console.log(`PASS - ${passed.length} comprobaciones del sitio publicado; modo público sigue apagado y sin tráfico externo.`);
+	console.log(`PASS - ${passed.length} comprobaciones del sitio publicado; interruptor reescrito a apagado en la prueba y sin tráfico externo.`);
 } catch (error) {
 	console.error(`FAIL después de ${passed.length} comprobaciones: ${error.message}`);
 	process.exitCode = 1;
