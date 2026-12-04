@@ -5,6 +5,7 @@ import {
 	createLiveClient, createJoinQrDataUrl, hostAllowlistMessage, liveRoomLinks,
 	prepareBoardArtifact, resolveLiveMode, isRoomId, buildCumulativeRanking, buildRankingCsv, LIVE_ERROR,
 } from "./lobby/index.js";
+import { HOST_SIGN_IN_TIMEOUT_MS, OPERATION_TIMEOUT_MS } from "./lobby/timeouts.js";
 
 /** Ruta base de la página (la del sitio publicado incluye la barra final). */
 function pageBasePath() {
@@ -44,7 +45,7 @@ export function renderLobbyScreen({ role, params, setup }) {
 		liveConfig = resolveLiveMode({ mode: params.mode, hostname: location.hostname, origin: location.origin, basePath: pageBasePath() });
 	} catch (error) { modeError = error; }
 	const view = createLobbyView({ role, code: params.code, mode: liveConfig?.mode, actions: {
-		authenticate: () => run(authenticate), create: (title) => run((alive) => create(title, alive)),
+		authenticate: () => run(authenticate, { timeoutMs: HOST_SIGN_IN_TIMEOUT_MS }), create: (title) => run((alive) => create(title, alive)),
 		join: (input) => run((alive) => join(input, alive)),
 		startRound: (input) => run(async () => {
 			await client.startRound(room.roomId, input);
@@ -141,7 +142,7 @@ export function renderLobbyScreen({ role, params, setup }) {
 		view.say(error?.message ?? "No se pudo completar la operación local.", true);
 	}
 
-	async function run(action) {
+	async function run(action, { timeoutMs = OPERATION_TIMEOUT_MS } = {}) {
 		if (disposed || terminal || busy) return;
 		busy = true;
 		const current = ++operation;
@@ -151,7 +152,7 @@ export function renderLobbyScreen({ role, params, setup }) {
 		try {
 			await Promise.race([
 				action(alive),
-				new Promise((_, reject) => { timer = setTimeout(() => reject(new Error("La conexión tarda demasiado. No pudimos confirmar la operación; revisá la sala antes de reintentar.")), 10_000); }),
+				new Promise((_, reject) => { timer = setTimeout(() => reject(new Error("La conexión tarda demasiado. No pudimos confirmar la operación; revisá la sala antes de reintentar.")), timeoutMs); }),
 			]);
 		} catch (error) {
 			if (alive()) {
