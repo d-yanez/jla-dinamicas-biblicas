@@ -58,6 +58,7 @@ export {
 	PRESENCE_CONNECTION_IDS,
 	PRESENCE_FIELDS,
 	PRESENCE_SLOTS,
+	REVEAL_FIELDS,
 	ROOM_FIELDS,
 	ROOM_STATUS,
 	ROOM_TTL_MS,
@@ -93,11 +94,13 @@ export {
 	roundArchivePath,
 	roundArchiveReceiptPath,
 	roundArchiveReceiptsPath,
+	roundArchiveRevealPath,
 	roundAttemptsPath,
 	roundPath,
 	roundPrivatePath,
 	roundPublicPath,
 	roundReceiptsPath,
+	roundRevealPath,
 	roundsPath,
 	seatPath,
 	seatsPath,
@@ -134,6 +137,7 @@ export {
 	buildReleaseViewerUpdate,
 	buildRoomCreateUpdate,
 	buildRoomDeleteUpdate,
+	buildRevealUpdate,
 	buildRoundArchiveUpdate,
 	buildRoundCloseUpdate,
 	buildRoundOpenUpdate,
@@ -143,4 +147,4 @@ export {
 export { RANKING_CSV_COLUMNS, buildCumulativeRanking, buildRankingCsv, normalizeRanking } from "./ranking.js";
 export { createJoinQrDataUrl, createJoinQrSvg, joinUrlFor, projectorUrlFor, readQrFromImageData } from "./qr.js";
 export { liveRoomLinks } from "./links.js";
-export { lobbyCopy } from "./copy.js";
+export { hostReadyMessage, lobbyCopy } from "./copy.js";

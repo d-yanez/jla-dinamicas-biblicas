@@ -252,7 +252,9 @@ El modo en vivo permite crear una sala, entrar con un código de seis dígitos (
 ver presencia y usar una pantalla pública de solo lectura. La sala admite **tres pantallas públicas**
 y **cuatro conexiones simultáneas por participante**: son cupos fijos que las reglas del servidor
 reservan de a uno, así que abrir más pestañas no aumenta el cupo (la cuarta pantalla recibe
-«pantalla pública completa»). El anfitrión puede bloquear el ingreso,
+«pantalla pública completa»). En el sitio publicado, el anfitrión que entra con su cuenta de
+Google autorizada lee «Anfitrión autorizado» (la frase «Cuenta demo autorizada» queda sólo para
+el emulador). El anfitrión puede bloquear el ingreso,
 expulsar, liberar pantallas públicas, terminar y borrar la partida y jugar **hasta diez rondas
 seguidas en la misma sala**: una palabra del tablero aprobado por ronda, duración editable (30 s
 incluidos), cada palabra una sola vez. Entre rondas se ve el **ranking acumulado parcial** (también
@@ -288,7 +290,8 @@ que una pantalla recargada —con un UID anónimo nuevo— no quede sin cupo.
    Elegí alias y avatar. El administrador ve el roster y puede bloquear nuevos ingresos, expulsar,
    liberar pantallas públicas o terminar y borrar la partida (con descarga previa del ranking); el
    jugador conserva su lugar tras recargar. **Abrir pantalla pública** abre la vista
-   de solo lectura en otra sesión. El proyector no usa el PIN clásico ni muestra soluciones.
+   de solo lectura en otra sesión. El proyector no usa el PIN clásico ni muestra soluciones
+   privadas: sólo la ubicación que el anfitrión revela cuando la palabra ya terminó.
 4. El anfitrión elige una de las diez palabras y fija la duración (60 segundos iniciales,
    editable entre 10 y 600 antes de empezar). **Iniciar ronda** bloquea ingresos nuevos sin opción de reabrir esa sala y publica
    sólo la cuadrícula y la palabra objetivo, nunca semilla ni soluciones. En el jugador, arrastrá
@@ -307,7 +310,32 @@ que una pantalla recargada —con un UID anónimo nuevo— no quede sin cupo.
    ve su acumulado y su puesto, también entre rondas. El servidor acepta el archivo sólo si la
    ronda ya terminó, sólo con copias iguales a los comprobantes reales y sólo una vez por índice,
    así que los puntajes siguen sin ser escribibles por nadie.
-5. En el modo emulador el QR contiene `127.0.0.1`: **no sirve desde un teléfono físico distinto**.
+6. **Mostrar solución (S15).** Agotado el tiempo o pulsado **Terminar la ronda ahora**, el
+   anfitrión dispone de **Mostrar solución**: las celdas de esa palabra —sólo de esa— quedan
+   marcadas en el tablero de todos (teléfonos, pantalla pública y pantalla del anfitrión). El
+   servidor sólo acepta la escritura del anfitrión dueño y autorizado, sólo con la ronda ya
+   terminada (reloj del servidor o `closedAt`) y sólo si el valor es exactamente la solución
+   privada de esa ronda, así que no se puede publicar una ubicación inventada ni revelar antes
+   de tiempo. La revelación se escribe una sola vez, viaja al archivo en la misma escritura que
+   lo crea y sigue visible entre rondas hasta que empieza la palabra siguiente. No reabre
+   comprobantes ni cambia puntajes: quien no respondió a tiempo sigue sin comprobante.
+
+7. **Música de fondo (S14).** La pantalla pública y la pantalla del anfitrión tienen
+   reproductor: reproducir/pausar, **Siguiente pista**, volumen y bucle. Arranca en pausa y muda
+   porque los navegadores bloquean el autoplay; el volumen se recuerda en ese navegador
+   (`localStorage`, clave `jla.v2.live.music.volume`). Las tres pistas instrumentales están
+   incluidas en `assets/audio/`, son de dominio público (CC0 1.0) y sus créditos, fuentes y
+   tamaños están en `assets/audio/CREDITS.md`; se sirven desde el mismo sitio, sin CDN. El
+   teléfono del jugador no tiene reproductor ni pide esos archivos.
+
+8. **Final sin salida (S16).** Cuando la partida termina o la sala se borra, el anfitrión cierra
+   la sala, la identidad es expulsada o la sala vence, el jugador y la pantalla pública ven una
+   pantalla final con «¡Gracias por tu participación!» (el jugador también ve su puntaje y puesto
+   finales cuando se conocen). Esa vista no tiene **Volver al inicio**, ni enlaces a los juegos
+   clásicos, y el logo del encabezado no navega mientras se está en una ruta de jugador o de
+   pantalla pública. El anfitrión conserva su **Volver al inicio**.
+
+9. En el modo emulador el QR contiene `127.0.0.1`: **no sirve desde un teléfono físico distinto**.
    Lo comprobado es un navegador con viewport móvil en este equipo (360x640 y 390x844, sin
    desborde horizontal y con objetivos táctiles de al menos 44 px), jugando dos rondas seguidas. El modo público arma el
    enlace del sitio publicado, sin loopback y sin `?modo=emulador` (ver «Enlaces y textos por
@@ -322,7 +350,8 @@ Playwright y Chrome instalados) es `node tests/live-lobby-ui-browser.mjs` dentro
 `firebase/live/`; comprueba las tres vistas, QR, ingreso, presencia, dos rondas seguidas con
 ranking acumulado parcial, recarga, expulsión y cierre.
 Al terminar la partida el ranking se descarga y la sala se borra: participantes y pantalla pública
-muestran «La partida terminó» (o «el anfitrión liberó esta pantalla pública»).
+muestran el final con «¡Gracias por tu participación!» y «La partida terminó» (o «el anfitrión
+liberó esta pantalla pública»), sin enlaces de salida.
 La validación de seguridad independiente sigue pendiente: estos resultados locales **no**
 autorizan publicar reglas ni conectar participantes físicos.
 

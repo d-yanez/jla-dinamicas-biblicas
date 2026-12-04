@@ -54,3 +54,34 @@ test("receipt derives bounded score from server time and immutable duration", ()
   assert.equal(scoreReceipt(round, 9_999).ok, false);
   assert.equal(scoreReceipt({ ...round, durationMs: 0 }, 10_000).ok, false);
 });
+
+test("la solución revelada son sólo las celdas de la palabra anunciada", async () => {
+	const { answerCells } = await import("../src/live/round/model.js");
+	// Tablero sintético: la palabra ocupa la primera fila y el resto es relleno.
+	const grid = "CRUZ" + "X".repeat(396);
+	const board = {
+		size: 20,
+		grid,
+		placements: { 0: { wordId: "w1", normalized: "CRUZ", direction: "right", start: { row: 0, col: 0 } } },
+	};
+	const prepared = prepareRound({ board, wordId: "w1", durationMs: 30_000 });
+	assert.equal(prepared.ok, true);
+	const orientations = new Map();
+	for (const key of prepared.private.answerKeys) {
+		const cells = answerCells(key);
+		orientations.set(key, cells);
+		assert.deepEqual([...cells].sort((left, right) => left - right), [0, 1, 2, 3], `la clave ${key} marca la palabra completa`);
+		assert.equal(cells.map((index) => grid[index]).sort().join(""), [...prepared.public.target].sort().join(""), "las celdas dicen la palabra");
+	}
+	assert.notDeepEqual(orientations.get(prepared.private.answerKeys[0]), orientations.get(prepared.private.answerKeys[1]), "cada orientación conserva su orden");
+	assert.equal(answerCells(prepared.private.answerKeys[0]).includes(4), false, "no marca celdas de otras palabras");
+	assert.deepEqual(answerCells("r0c3-r0c0"), [3, 2, 1, 0], "la orientación inversa se conserva");
+	assert.deepEqual(answerCells("r0c0-r3c3"), [0, 21, 42, 63], "las diagonales también valen");
+	assert.equal(answerCells("r0c0-r2c3"), null, "una línea torcida no es una solución");
+	assert.equal(answerCells("r0c0-r0c0"), null, "un punto no es una palabra");
+	assert.equal(answerCells("r0c0-r0c19").length, 20, "una palabra de veinte letras ocupa la fila completa");
+	assert.equal(answerCells("no-es-clave"), null);
+	assert.equal(answerCells(undefined), null);
+	assert.deepEqual(answerCells("r19c19-r19c18"), [399, 398], "también se lee hacia atrás en el borde");
+	assert.deepEqual(answerCells("r19c18-r19c19"), [398, 399], "el borde inferior también se lee");
+});

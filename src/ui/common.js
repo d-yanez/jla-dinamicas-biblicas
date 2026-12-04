@@ -4,21 +4,26 @@ import { el, uniqueId } from "./dom.js";
 import { formatVersion } from "../core/version.js";
 import { renderIcon } from "./icons.js";
 
-export function renderHeader() {
+/**
+ * Encabezado del sitio. En las rutas del jugador y de la pantalla pública (T6b/S16) el logo
+ * no navega: se muestra igual, pero sin enlace al inicio ni a los juegos clásicos.
+ */
+export function renderHeader({ home = true } = {}) {
+	const brand = [
+		renderIcon("flame", "flame"),
+		el("span", { class: "brand-mark__name" }, "JLA"),
+		el("span", { class: "brand-mark__divider", "aria-hidden": "true" }),
+		el("span", { class: "brand-mark__tagline" }, "Dinámicas Bíblicas"),
+	];
 	return el(
 		"header",
 		{ class: "site-header" },
 		el(
 			"div",
 			{ class: "site-header__inner" },
-			el(
-				"a",
-				{ class: "brand-mark", href: "#/", "aria-label": "JLA Dinámicas Bíblicas, ir al inicio" },
-				renderIcon("flame", "flame"),
-				el("span", { class: "brand-mark__name" }, "JLA"),
-				el("span", { class: "brand-mark__divider", "aria-hidden": "true" }),
-				el("span", { class: "brand-mark__tagline" }, "Dinámicas Bíblicas"),
-			),
+			home
+				? el("a", { class: "brand-mark", href: "#/", "aria-label": "JLA Dinámicas Bíblicas, ir al inicio" }, brand)
+				: el("div", { class: "brand-mark", role: "img", "aria-label": "JLA Dinámicas Bíblicas" }, brand),
 		),
 	);
 }

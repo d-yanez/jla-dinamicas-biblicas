@@ -215,6 +215,56 @@ try {
 		await projector.page.screenshot({ path: "/tmp/jla-live-lobby-projector.png", fullPage: true });
 		await admin.screenshot({ path: "/tmp/jla-live-lobby-admin.png", fullPage: true });
 	});
+	// S14: la música de fondo suena sólo en la pantalla pública y en el anfitrión. El teléfono
+	// del jugador no tiene reproductor y nunca pide el archivo.
+	await step("la música de fondo está sólo en la pantalla pública y en el anfitrión", async () => {
+		assert.equal(await ana.page.locator("[data-music]").count(), 0, "el teléfono del jugador no tiene reproductor");
+		assert.equal(await bruno.page.locator("[data-music]").count(), 0);
+		assert.equal(await projector.page.locator("[data-music]").count(), 1);
+		await admin.locator("[data-music]").waitFor();
+		const audio = await projector.page.evaluate(() => {
+			const element = document.querySelector("[data-music-audio]");
+			return { paused: element.paused, muted: element.muted, loop: element.loop, preload: element.preload, sources: [...element.querySelectorAll("source")].map((node) => node.getAttribute("src")), src: element.getAttribute("src") };
+		});
+		assert.equal(audio.paused, true, "arranca en pausa hasta que alguien toque");
+		assert.equal(audio.muted, true, "arranca muda: los navegadores bloquean el autoplay");
+		assert.equal(audio.loop, true, "la pista se repite");
+		assert.equal(audio.preload, "none");
+		const src = audio.src ?? audio.sources[0];
+		assert.match(src, /^\/?([a-z0-9-]+\/)?assets\/audio\/[a-z0-9-]+\.mp3$/u, "el audio es un archivo del mismo sitio");
+		const toggle = projector.page.locator("[data-action=music-toggle]");
+		assert.equal(await toggle.getAttribute("aria-label"), "Reproducir música");
+		const targets = await projector.page.locator("[data-music] button, [data-music] input").evaluateAll((nodes) => nodes.map((node) => node.getBoundingClientRect().height));
+		assert.ok(targets.length >= 3 && targets.every((height) => height >= 44), `controles táctiles de 44px: ${targets.join(", ")}`);
+		await toggle.click();
+		await projector.page.getByRole("button", { name: "Pausar música", exact: true }).waitFor();
+		assert.equal(await projector.page.evaluate(() => document.querySelector("[data-music-audio]").muted), false, "al tocar se escucha con el volumen recordado");
+		const firstTitle = await projector.page.locator("[data-music-title]").innerText();
+		await projector.page.locator("[data-action=music-next]").click();
+		const secondTitle = await projector.page.locator("[data-music-title]").innerText();
+		assert.notEqual(secondTitle, firstTitle, "el botón siguiente cambia de pista");
+		assert.equal(await projector.page.locator("[data-action=music-next]").getAttribute("aria-label"), "Siguiente pista");
+		assert.equal(await projector.page.getByLabel("Volumen de la música").count(), 1);
+		await projector.page.evaluate(() => {
+			const input = document.querySelector("[data-music-volume]");
+			input.value = "30";
+			input.dispatchEvent(new Event("input", { bubbles: true }));
+		});
+		assert.equal(await projector.page.evaluate(() => localStorage.getItem("jla.v2.live.music.volume")), "0.3", "el volumen se recuerda en este navegador");
+		assert.equal(await projector.page.evaluate(() => document.querySelector("[data-music-audio]").volume), 0.3);
+		await projector.page.getByRole("button", { name: "Pausar música", exact: true }).click();
+		await projector.page.screenshot({ path: "/tmp/jla-live-lobby-projector-music.png", fullPage: true });
+		// El anfitrión también tiene los controles y no desborda a 360/390.
+		for (const size of [{ width: 360, height: 640 }, { width: 390, height: 844 }]) {
+			await admin.setViewportSize(size);
+			await admin.locator("[data-music]").waitFor();
+			assert.equal(await admin.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), true, `sin desborde en el anfitrión a ${size.width}x${size.height}`);
+			const hostTargets = await admin.locator("[data-music] button, [data-music] input").evaluateAll((nodes) => nodes.map((node) => node.getBoundingClientRect().height));
+			assert.ok(hostTargets.every((height) => height >= 44), `controles del anfitrión de 44px a ${size.width}: ${hostTargets.join(", ")}`);
+			await admin.screenshot({ path: `/tmp/jla-live-lobby-admin-music-${size.width}.png`, fullPage: true });
+		}
+		await admin.setViewportSize({ width: 1100, height: 900 });
+	});
 	await step("ronda local anuncia una palabra sin enviar soluciones y acredita sólo la respuesta correcta", async () => {
 		const chosen = Object.values(expectedBoard.placements)[0];
 		const direction = (await import("../src/core/sopa.js")).directionById(chosen.direction);
@@ -278,11 +328,42 @@ try {
 		}
 		await ana.page.setViewportSize({ width: 390, height: 844 });
 	});
+	let revealedCells;
+	await step("la solución revelada aparece en el teléfono y en la pantalla pública", async () => {
+		const chosen = Object.values(expectedBoard.placements)[0];
+		const direction = (await import("../src/core/sopa.js")).directionById(chosen.direction);
+		revealedCells = Array.from({ length: chosen.normalized.length }, (_, step) => (chosen.start.row + direction.dr * step) * 20 + chosen.start.col + direction.dc * step);
+		// El anfitrión termina la palabra y recién entonces puede revelar la ubicación (S15).
+		assert.equal(await admin.getByRole("button", { name: "Mostrar solución", exact: true }).isVisible(), false, "no se revela con la ronda en curso");
+		await admin.getByRole("button", { name: "Terminar la ronda ahora", exact: true }).click();
+		assert.equal(await ana.page.locator("[data-reveal=true]").count(), 0, "antes de revelar el jugador no ve la ubicación");
+		assert.equal(await fixtures.ownerGet(`rooms/${roomId}/round/reveal`), null, "nada se escribe antes de la acción del anfitrión");
+		await admin.getByRole("button", { name: "Mostrar solución", exact: true }).click();
+		const markedCells = (page) => page.evaluate(() => [...document.querySelectorAll("[data-round-cell]")].map((cell, index) => cell.dataset.reveal === "true" ? index : -1).filter((index) => index >= 0));
+		await ana.page.waitForFunction((expected) => {
+			const marked = [...document.querySelectorAll("[data-round-cell]")].map((cell, index) => cell.dataset.reveal === "true" ? index : -1).filter((index) => index >= 0);
+			return JSON.stringify(marked) === JSON.stringify(expected);
+		}, revealedCells);
+		assert.deepEqual(await markedCells(ana.page), revealedCells, "el teléfono marca exactamente las celdas de la palabra");
+		await projector.page.waitForFunction((expected) => {
+			const marked = [...document.querySelectorAll("[data-round-cell]")].map((cell, index) => cell.dataset.reveal === "true" ? index : -1).filter((index) => index >= 0);
+			return JSON.stringify(marked) === JSON.stringify(expected);
+		}, revealedCells);
+		assert.deepEqual(await markedCells(projector.page), revealedCells, "la pantalla pública marca las mismas celdas");
+		const end = { row: chosen.start.row + direction.dr * (chosen.normalized.length - 1), col: chosen.start.col + direction.dc * (chosen.normalized.length - 1) };
+		const storedReveal = await fixtures.ownerGet(`rooms/${roomId}/round/reveal`);
+		assert.equal(storedReveal.answer, `r${chosen.start.row}c${chosen.start.col}-r${end.row}c${end.col}`, "la revelación es la solución privada del servidor");
+		assert.equal(typeof storedReveal.at, "number");
+		assert.equal(await admin.getByRole("button", { name: "Mostrar solución", exact: true }).isVisible(), false, "revelar no se repite");
+		assert.equal((await ana.page.locator("[data-round-cell]").count()), 400);
+		await ana.page.screenshot({ path: "/tmp/jla-live-round-revealed-player.png", fullPage: true });
+		await projector.page.screenshot({ path: "/tmp/jla-live-round-revealed-projector.png", fullPage: true });
+	});
 	let totalScore;
 	await step("segunda palabra: ranking parcial entre rondas y acumulado del jugador", async () => {
 		const firstRoundScore = Number((await admin.locator("[data-round-scores]").innerText()).match(/([0-9]+) puntos/u)[1]);
-		// El anfitrión cierra la ronda en curso y archiva la palabra jugada (S13).
-		await admin.getByRole("button", { name: "Terminar la ronda ahora", exact: true }).click();
+		const chosen = Object.values(expectedBoard.placements)[0];
+		// La ronda ya está cerrada y revelada: el anfitrión archiva y anuncia la siguiente (S13).
 		await admin.getByRole("button", { name: "Siguiente palabra", exact: true }).click();
 		await admin.locator("[data-round-progress]").filter({ hasText: "Palabra 2 de 10" }).waitFor();
 		assert.equal(await admin.locator("#round-word option").allInnerTexts().then((texts) => texts.includes(Object.values(expectedBoard.placements)[0].normalized)), false, "la palabra jugada ya no se ofrece");
@@ -294,6 +375,13 @@ try {
 		assert.match(await projector.page.locator("[data-round-ranking]").innerText(), /^1\. Ana · [0-9]+ puntos$/mu);
 		await ana.page.locator("[data-round-accumulated]").filter({ hasText: `Tu acumulado: ${firstRoundScore} puntos` }).waitFor();
 		await ana.page.locator("[data-round-status]").filter({ hasText: "Esperando la próxima palabra" }).waitFor();
+		// Entre rondas la palabra revelada sigue visible hasta que empieza la próxima (S15).
+		assert.deepEqual(
+			await ana.page.evaluate(() => [...document.querySelectorAll("[data-round-cell]")].map((cell, index) => cell.dataset.reveal === "true" ? index : -1).filter((index) => index >= 0)),
+			revealedCells,
+			"la revelación archivada sigue marcada entre rondas",
+		);
+		assert.equal(typeof (await fixtures.ownerGet(`rooms/${roomId}/rounds/0/reveal`)).answer, "string", "el archivo conserva la revelación");
 
 		// Segunda palabra del tablero aprobado, con la misma duración editable.
 		const second = Object.values(expectedBoard.placements)[1];
@@ -303,6 +391,8 @@ try {
 		await admin.getByRole("button", { name: "Iniciar ronda" }).click();
 		await ana.page.locator("[data-round-target]").filter({ hasText: second.normalized }).waitFor();
 		assert.equal((await host.get(`rooms/${roomId}/round/public`)).target, second.normalized);
+		assert.equal(await ana.page.locator("[data-reveal=true]").count(), 0, "la palabra nueva no hereda la solución anterior");
+		assert.equal(chosen.normalized === second.normalized, false);
 		await new Promise((done) => setTimeout(done, 1_100)); // Enfriamiento por identidad del servidor.
 		await ana.page.locator(`[data-round-cell="${second.start.row * 20 + second.start.col}"]`).click();
 		await ana.page.locator(`[data-round-cell="${end.row * 20 + end.col}"]`).click();
@@ -328,6 +418,9 @@ try {
 		await bruno.page.getByRole("alert").filter({ hasText: "sacó de esta sala" }).waitFor();
 		assert.ok((await publicPlayerUid(bruno.page)) === uid);
 		assert.equal(Object.keys(await host.get(`rooms/${roomId}/members`)).length, 1);
+		// T6b/S16: la expulsión también es un final sin salida al resto de la aplicación.
+		await bruno.page.getByText("¡Gracias por tu participación!", { exact: true }).waitFor();
+		assert.equal(await bruno.page.locator('a[href^="#/"]').count(), 0, "la identidad expulsada no recibe enlaces de navegación");
 	});
 	await step("fin de partida: descarga el ranking y después borra sala, código e índice", async () => {
 		// Ana vuelve a su lugar para comprobar el estado final del participante.
@@ -349,6 +442,28 @@ try {
 		// Recién después de la confirmación se borra la partida entera.
 		await ana.page.getByRole("alert").filter({ hasText: "La partida terminó" }).waitFor();
 		await projector.page.getByRole("alert").filter({ hasText: "La partida terminó" }).waitFor();
+		// S16: jugador y pantalla ven un final sin «Volver al inicio», sin acceso a los juegos y
+		// sin restos de la partida: la grilla, la palabra, el reloj, el ranking, el código y el QR
+		// se quitan del DOM, no se tapan.
+		for (const page of [ana.page, projector.page]) {
+			await page.getByText("¡Gracias por tu participación!", { exact: true }).waitFor();
+			assert.equal(await page.locator('a[href^="#/"]').count(), 0, "ni la portada ni los juegos clásicos están enlazados");
+			assert.equal(await page.locator('a[href*="/juego/"]').count(), 0, "ningún enlace a los juegos clásicos");
+			assert.equal(await page.locator("header a, header .brand-mark a").count(), 0, "el logo del encabezado no navega");
+			assert.equal(await page.getByRole("link", { name: "Volver al inicio" }).count(), 0);
+			assert.equal(await page.getByRole("button", { name: "Volver al inicio" }).count(), 0);
+			assert.equal(await page.locator("[data-round-cell]").count(), 0, "la grilla no queda en el DOM");
+			assert.equal(await page.locator("[data-round-target]").count(), 0, "la palabra anunciada no queda en el DOM");
+			assert.equal(await page.locator("[data-round-timer]").count(), 0, "el reloj no queda en el DOM");
+			assert.equal(await page.locator("[data-round-ranking]").count(), 0, "el ranking no queda en el DOM");
+			assert.equal(await page.locator("[data-live-code]").count(), 0, "el código de la sala no queda en el DOM");
+			assert.equal(await page.locator("[data-live-qr]").count(), 0, "el QR no queda en el DOM");
+			assert.equal(await page.locator("[data-music]").count(), 0, "los controles de la partida se retiran");
+		}
+		assert.match(await ana.page.locator("[data-live-final-score]").innerText(), new RegExp(`^Tu puntaje final: ${totalScore} puntos · puesto [0-9]+ de [0-9]+$`, "u"));
+		await ana.page.screenshot({ path: "/tmp/jla-live-final-player.png", fullPage: true });
+		await projector.page.screenshot({ path: "/tmp/jla-live-final-projector.png", fullPage: true });
+		assert.equal(await admin.getByRole("link", { name: "Volver al inicio" }).isVisible(), true, "el anfitrión conserva su salida al inicio");
 		assert.equal(await fixtures.ownerGet(`rooms/${roomId}`), null, "la sala y sus puntajes ya no existen");
 		assert.equal(await fixtures.ownerGet(`roomCodes/${code}`), null, "el código queda libre");
 		assert.equal(await fixtures.ownerGet(`hostRooms/${host.uid}/${roomId}`), null, "el índice no queda huérfano");

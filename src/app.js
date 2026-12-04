@@ -390,8 +390,11 @@ export async function render() {
 	}
 	const root = appRoot();
 	if (cleanupWarning) main.prepend(el("p", { class: "notice notice--warn", role: "alert" }, cleanupWarning));
-	const nodes = [renderHeader(), main, renderFooter(state.version)];
-	if (route.name !== "admin" && route.name !== "liveProjector") nodes.push(renderGear());
+	// T6b/S16: en las rutas del jugador y de la pantalla pública el encabezado no navega y no
+	// hay engranaje de administración: esa persona no debe poder irse al resto de la aplicación.
+	const liveAudience = route.name === "livePlayer" || route.name === "liveProjector";
+	const nodes = [renderHeader({ home: !liveAudience }), main, renderFooter(state.version)];
+	if (route.name !== "admin" && !liveAudience) nodes.push(renderGear());
 	root.replaceChildren(...nodes);
 	mountedMain = main;
 	// The play screen hides the site footer and the admin gear: it is the audience view.

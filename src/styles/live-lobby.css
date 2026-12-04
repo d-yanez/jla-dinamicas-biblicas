@@ -47,3 +47,22 @@
 @media (min-width: 54rem) {
 	.live-lobby__layout { grid-template-columns: minmax(0, 1.5fr) minmax(15rem, 1fr); }
 }
+
+/* S15: celdas de la palabra que el anfitrión reveló después del cierre. */
+.live-round__cell[data-reveal=true] { background: var(--accent); color: var(--surface-brand); font-weight: 800; outline: 2px solid var(--surface-brand); outline-offset: -2px; }
+.live-lobby--projector .live-round__cell[data-reveal=true] { outline-width: 3px; }
+
+/* S14: música de fondo, sólo en la pantalla pública y en el anfitrión. */
+.live-music { display: grid; gap: var(--space-2); min-width: 0; }
+.live-music__heading { margin: 0; }
+.live-music__title { margin: 0; color: var(--on-surface-muted); overflow-wrap: anywhere; }
+.live-music__actions { display: flex; flex-wrap: wrap; gap: var(--space-2); }
+.live-music__button { min-height: var(--tap-size); display: inline-flex; align-items: center; justify-content: center; }
+.live-music__volume-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+.live-music__volume { flex: 1 1 10rem; min-width: 0; height: var(--tap-size); accent-color: var(--surface-brand); }
+.live-lobby--projector .live-music__title { font-size: 1.15rem; }
+
+/* S16: final de la partida para el jugador y la pantalla pública, sin enlaces de salida. */
+.live-lobby__final { display: grid; gap: var(--space-2); justify-items: start; }
+.live-lobby__final-title { margin: 0; font-size: clamp(1.5rem, 6vw, 2.25rem); }
+.live-lobby__final-score { font-weight: 750; }

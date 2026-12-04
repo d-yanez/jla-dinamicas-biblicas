@@ -1,7 +1,7 @@
 // Rondas de sopa: la grilla es pública, las soluciones no. Varias palabras por sala (S13):
 // el anfitrión anuncia cada palabra, ve el ranking acumulado entre rondas y descarga el total.
 import { el } from "./dom.js";
-import { selectionKey } from "../live/round/model.js";
+import { answerCells, selectionKey } from "../live/round/model.js";
 import { MAX_ROUNDS_PER_ROOM } from "../live/lobby/paths.js";
 
 const SIZE = 20;
@@ -11,7 +11,7 @@ function point(button) {
     ? { row: Math.floor(index / SIZE), col: index % SIZE } : null;
 }
 
-export function createRoundView({ role, onStart, onSelect, onClose, onNext }) {
+export function createRoundView({ role, onStart, onSelect, onClose, onNext, onReveal }) {
   const admin = role === "admin";
   const player = role === "player";
   const root = el("section", { class: "panel live-round", "data-live-round": "", hidden: true },
@@ -21,6 +21,8 @@ export function createRoundView({ role, onStart, onSelect, onClose, onNext }) {
   const accumulated = player ? el("p", { "data-round-accumulated": "", role: "status" }) : null;
   const goal = el("p", { "data-round-target": "", role: "status" });
   const clock = el("p", { "data-round-timer": "", role: "timer" });
+  // Aviso accesible propio de la revelación: no pisa el estado de la ronda ni del jugador.
+  const revealNote = el("p", { class: "field__hint", "data-round-reveal": "", role: "status", hidden: true });
   const feedback = el("p", { "data-round-feedback": "", role: "status", "aria-live": "polite" });
   const word = el("select", { id: "round-word", class: "input" });
   const duration = el("input", { id: "round-duration", class: "input", type: "number", min: "10", max: "600", step: "1", value: "60" });
@@ -36,6 +38,8 @@ export function createRoundView({ role, onStart, onSelect, onClose, onNext }) {
   // Ronda en curso: el anfitrión puede cerrarla antes de tiempo (S13) y, al terminar, lanzar
   // la palabra siguiente. Los botones viven fuera del formulario de preparación.
   const closeButton = admin ? el("button", { class: "btn btn--ghost", type: "button", "data-action": "close-round", hidden: true, onclick: () => void onClose?.() }, "Terminar la ronda ahora") : null;
+  // S15: sólo el anfitrión revela, sólo cuando la palabra ya terminó y una sola vez.
+  const revealButton = admin ? el("button", { class: "btn btn--ghost", type: "button", "data-action": "reveal-solution", "aria-label": "Mostrar solución", hidden: true, onclick: () => void onReveal?.() }, "Mostrar solución") : null;
   const nextButton = admin ? el("button", { class: "btn btn--primary", type: "button", "data-action": "next-round", hidden: true, onclick: () => void onNext?.() }, "Siguiente palabra") : null;
   const rankingToggle = admin ? el("button", { class: "btn btn--ghost", type: "button", "data-action": "ranking-toggle", "aria-expanded": "false", onclick: () => toggleRanking() }, "Ver ranking") : null;
   const ranking = admin || role === "viewer"
@@ -49,8 +53,8 @@ export function createRoundView({ role, onStart, onSelect, onClose, onNext }) {
   const grid = board.firstElementChild;
   zoom.addEventListener("input", () => grid.style.setProperty("--live-cell", `${zoom.value}px`));
   grid.style.setProperty("--live-cell", `${zoom.value}px`);
-  const actions = admin ? el("div", { class: "form-actions" }, closeButton, nextButton) : null;
-  const playing = el("div", { hidden: true }, goal, clock,
+  const actions = admin ? el("div", { class: "form-actions" }, closeButton, revealButton, nextButton) : null;
+  const playing = el("div", { hidden: true }, goal, clock, revealNote,
     actions,
     el("label", { for: "round-zoom" }, "Zoom del tablero"), zoom,
     el("p", { class: "field__hint" }, player ? "Arrastrá una línea o elegí la primera y la última letra. Podés volver a intentar sin perder puntos." : "Tablero público: las soluciones siguen privadas."),
@@ -68,9 +72,16 @@ export function createRoundView({ role, onStart, onSelect, onClose, onNext }) {
   }
   let active;
   let ended = false;
+  let revealed = false;
+  let hasBoard = false;
   let anchor;
   let dragging;
   let cells = [];
+
+  /** El formulario de preparación se oculta sólo mientras hay una ronda viva. */
+  function syncSetup() {
+    if (setup) setup.hidden = Boolean(active);
+  }
 
   function toggleRanking() {
     if (!ranking || !rankingToggle) return;
@@ -85,7 +96,32 @@ export function createRoundView({ role, onStart, onSelect, onClose, onNext }) {
     ended = true;
     cells.forEach((cell) => { cell.disabled = true; });
     clock.textContent = typeof active?.closedAt === "number" ? "La ronda terminó" : "Tiempo terminado";
-    if (admin) { closeButton.hidden = true; nextButton.hidden = false; }
+    if (admin) {
+      closeButton.hidden = true;
+      if (revealButton) revealButton.hidden = revealed;
+      nextButton.hidden = false;
+    }
+  }
+
+  /**
+   * Marca en el tablero las celdas de la palabra revelada (S15). Sólo esas celdas: la clave la
+   * validó el servidor contra la solución privada de la ronda, así que no hay otra palabra.
+   */
+  function markRevealed(answerKey) {
+    const selected = new Set(answerCells(answerKey) ?? []);
+    if (selected.size === 0 || cells.length === 0) return;
+    revealed = true;
+    cells.forEach((cell, index) => {
+      if (selected.has(index)) {
+        cell.dataset.reveal = "true";
+        cell.setAttribute("aria-label", `${cell.getAttribute("aria-label")}, parte de la solución`);
+      } else if (cell.dataset.reveal === "true") {
+        delete cell.dataset.reveal;
+      }
+    });
+    if (revealButton) revealButton.hidden = true;
+    revealNote.textContent = "Solución marcada en el tablero.";
+    revealNote.hidden = false;
   }
 
   function highlight(from, to) {
@@ -156,23 +192,29 @@ export function createRoundView({ role, onStart, onSelect, onClose, onNext }) {
       status.textContent = used === 0 ? "" : "Ronda cerrada: elegí la próxima palabra y su duración.";
       root.hidden = false;
       // Entre rondas se vuelve al formulario; con una ronda viva el formulario sigue oculto.
-      if (setup) setup.hidden = !playing.hidden;
+      syncSetup();
     },
     draw(round) {
       if (!round || round.schema !== "jla.live.round.v1" || typeof round.grid !== "string" || round.grid.length !== 400) return;
       root.hidden = false;
-      if (setup) setup.hidden = true;
       playing.hidden = false;
+      hasBoard = true;
       if (active?.openedAt === round.openedAt) {
         active = { ...active, closedAt: round.closedAt };
+        syncSetup();
         if (typeof round.closedAt === "number") markEnded();
         return;
       }
       active = round;
+      syncSetup();
       ended = false;
+      revealed = false;
       status.textContent = "";
       feedback.textContent = "";
+      revealNote.hidden = true;
+      revealNote.textContent = "";
       if (closeButton) closeButton.hidden = typeof round.closedAt === "number";
+      if (revealButton) revealButton.hidden = true;
       if (nextButton) nextButton.hidden = true;
       goal.textContent = `Buscá: ${round.target}`;
       clock.textContent = "";
@@ -184,16 +226,21 @@ export function createRoundView({ role, onStart, onSelect, onClose, onNext }) {
       cells = [...grid.children];
       if (typeof round.closedAt === "number") markEnded();
     },
-    /** No hay ronda viva: esperando la palabra del anfitrión (jugador) o entre rondas. */
+    /** No hay ronda viva: la palabra revelada sigue visible hasta la próxima (S15). */
     betweenRounds() {
       active = undefined;
       ended = false;
-      playing.hidden = true;
+      syncSetup();
+      // El tablero queda a la vista con la solución marcada; el reloj y los botones se apagan.
+      playing.hidden = !hasBoard;
       if (closeButton) closeButton.hidden = true;
+      if (revealButton) revealButton.hidden = true;
       if (nextButton) nextButton.hidden = true;
+      clock.textContent = "";
       status.textContent = admin
         ? "Ronda archivada en el ranking acumulado."
-        : player ? "Esperando la próxima palabra del anfitrión." : "Ronda archivada: esperando la próxima palabra.";      root.hidden = root.hidden && !admin;
+        : player ? "Esperando la próxima palabra del anfitrión." : "Ronda archivada: esperando la próxima palabra.";
+      root.hidden = root.hidden && !admin;
     },
     tick(nowMs) {
       if (!active || ended) return;
@@ -218,6 +265,10 @@ export function createRoundView({ role, onStart, onSelect, onClose, onNext }) {
         ranking.hidden = (entries ?? []).length === 0;
         if (!ranking.hidden) root.hidden = false;
       }
+    },
+    /** Marca la solución (S15): la clave ya validada contra la solución privada del servidor. */
+    reveal(answerKey) {
+      markRevealed(answerKey);
     },
     /** Puntaje acumulado propio del jugador, con la ronda en curso si ya respondió. */
     accumulated(text) {
