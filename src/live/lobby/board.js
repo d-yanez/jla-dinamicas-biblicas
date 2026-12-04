@@ -5,8 +5,8 @@
 // prepara nada y por lo tanto no se escribe nada: el lobby no es un editor de tableros.
 
 import { normalizeWord } from "../../core/letters.js";
-import { SOPA_SIZE, SOPA_WORD_COUNT, directionById, verifyVariant, variantCoversWords } from "../../core/sopa.js";
-import { directionsForDifficulty } from "../../core/sopa-live-setup.js";
+import { SOPA_WORD_COUNT, directionById, verifyVariant, variantCoversWords } from "../../core/sopa.js";
+import { LIVE_BOARD_SIZE, directionsForDifficulty } from "../../core/sopa-live-setup.js";
 import { LIVE_SCHEMA } from "./paths.js";
 
 /**
@@ -37,7 +37,7 @@ export function prepareBoardArtifact(setup) {
 
 	const verification = verifyVariant(variant);
 	if (!verification.ok) return { ok: false, error: verification.errors[0] ?? "La variante aprobada no verifica." };
-	if (variant.size !== SOPA_SIZE) return { ok: false, error: `El tablero debe ser de ${SOPA_SIZE} × ${SOPA_SIZE}.` };
+	if (variant.size !== LIVE_BOARD_SIZE) return { ok: false, error: `El tablero debe ser de ${LIVE_BOARD_SIZE} × ${LIVE_BOARD_SIZE}.` };
 	if (!Array.isArray(variant.placements) || variant.placements.length !== SOPA_WORD_COUNT) {
 		return { ok: false, error: `El tablero debe tener ${SOPA_WORD_COUNT} ubicaciones.` };
 	}
@@ -67,7 +67,7 @@ export function prepareBoardArtifact(setup) {
 		}
 		const row = placement.start?.row;
 		const col = placement.start?.col;
-		if (!Number.isInteger(row) || !Number.isInteger(col) || row < 0 || row >= SOPA_SIZE || col < 0 || col >= SOPA_SIZE) {
+		if (!Number.isInteger(row) || !Number.isInteger(col) || row < 0 || row >= LIVE_BOARD_SIZE || col < 0 || col >= LIVE_BOARD_SIZE) {
 			return { ok: false, error: "Una ubicación empieza fuera del tablero." };
 		}
 		placements[index] = {
@@ -82,7 +82,7 @@ export function prepareBoardArtifact(setup) {
 		ok: true,
 		board: {
 			schema: LIVE_SCHEMA.board,
-			size: SOPA_SIZE,
+			size: LIVE_BOARD_SIZE,
 			wordCount: SOPA_WORD_COUNT,
 			difficulty: setup.difficulty,
 			seed: variant.seed,

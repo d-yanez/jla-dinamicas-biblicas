@@ -10,15 +10,14 @@ const G = await import('../src/core/sopa.js');
 const R = await import('../src/core/router.js');
 await import('../src/ui/sopa-live-setup.js');
 delete globalThis.localStorage; delete globalThis.document;
-const clone = x => JSON.parse(JSON.stringify(x));
 const fresh = () => M.createDefaultSetup();
 const generated = () => M.generateLivePreviews(fresh(), {seedFactory:i=>`independent-${i}`}).state;
 const approved = () => {const state=generated(); return M.approveLivePreview(state,state.previews[2].id).state;};
 const record = () => M.serializeLiveSetup(approved());
 test('S4/S7 imports have no DOM/storage side effects',()=>assert.ok(M && S && G && R));
-test('S1/S2 all editable; 20-letter boundary, accents and all levels',()=>{
+test('S1/S2 all editable; 12-letter boundary, accents and all levels',()=>{
  let state=fresh();
- ['ORACIÓN','AMOR','PAZ','BIBLIA','JESÚS','MOISÉS','ISRAEL','DAVID','ABRAHAM','ABCDEFGHIJKLMNOPQRST'].forEach((text,i)=>state=M.editLiveWord(state,i,text));
+ ['ORACIÓN','AMOR','PAZ','BIBLIA','JESÚS','MOISÉS','ISRAEL','DAVID','ABRAHAM','ABCDEFGHIJKL'].forEach((text,i)=>state=M.editLiveWord(state,i,text));
  for(const [level,allowed] of Object.entries({facil:['right','down'],medio:['right','down','down-right','down-left'],dificil:['right','left','down','up','down-right','down-left','up-right','up-left']})){
   for(let seed=0;seed<12;seed++){
    const input=M.changeLiveDifficulty(state,level), before=hash(input);
@@ -26,14 +25,14 @@ test('S1/S2 all editable; 20-letter boundary, accents and all levels',()=>{
    assert.equal(result.ok,true,result.error); assert.equal(hash(input),before);
    assert.equal(new Set(result.state.previews.map(v=>v.grid)).size,3);
    for(const v of result.state.previews){
-    assert.equal(v.size,20); assert.equal(v.grid.length,400); assert.equal(v.placements.length,10);
+    assert.equal(v.size,12); assert.equal(v.grid.length,144); assert.equal(v.placements.length,10);
     for(const p of v.placements){assert.ok(allowed.includes(p.direction)); const text=input.words.find(w=>w.id===p.wordId).text.normalize('NFD').replace(/[\u0300-\u036f]/g,'').toUpperCase(); assert.equal(p.normalized,text);}
    }
   }
  }
 });
 test('S1/S2 exact validation errors; rejection never mutates draft or stored bytes',()=>{
- for(const [text,error] of [['','La palabra 1 está vacía.'],['   ','La palabra 1 está vacía.'],['FE!','La palabra 1 no es válida: usá solo letras, sin números, espacios ni signos.'],['A'.repeat(21),'La palabra 1 supera las 20 letras.'],['crúz','La palabra 2 repite «CRUZ» (ya está en la 1).']]){
+ for(const [text,error] of [['','La palabra 1 está vacía.'],['   ','La palabra 1 está vacía.'],['FE!','La palabra 1 no es válida: usá solo letras, sin números, espacios ni signos.'],['A'.repeat(13),'La palabra 1 supera las 12 letras.'],['isaías','La palabra 2 repite «ISAIAS» (ya está en la 1).']]){
   const state=fresh(); state.words[0]={...state.words[0],text,normalized:'FE'};
   const raw=JSON.stringify(M.serializeLiveSetup(state)), before=hash(state);
   const storage={getItem:()=>raw,setItem:()=>{throw Error('unexpected write');}};

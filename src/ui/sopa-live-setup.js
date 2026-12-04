@@ -8,7 +8,9 @@
 
 import { normalizeWord } from "../core/letters.js";
 import {
+	LIVE_BOARD_SIZE,
 	LIVE_DIFFICULTIES,
+	LIVE_MAX_WORD_LENGTH,
 	PREVIEW_COUNT,
 	approveLivePreview,
 	changeLiveDifficulty,
@@ -106,7 +108,6 @@ export function renderSopaLiveSetup({ initial, warnings = [], storageError = "",
 				class: "input live-setup__word-input",
 				type: "text",
 				value: word.text,
-				maxlength: "20",
 				autocomplete: "off",
 				spellcheck: "false",
 				"aria-label": `Palabra ${index + 1}`,
@@ -372,7 +373,7 @@ export function renderSopaLiveSetup({ initial, warnings = [], storageError = "",
 				el(
 					"p",
 					{ class: "field__hint" },
-					"Podés escribir acentos: en la cuadrícula se ubican sin tildes. Cada palabra tiene que ser distinta y tener hasta 20 letras.",
+					`Podés escribir acentos: en la cuadrícula de ${LIVE_BOARD_SIZE} × ${LIVE_BOARD_SIZE} se ubican sin tildes. Cada palabra tiene que ser distinta y tener hasta ${LIVE_MAX_WORD_LENGTH} letras: si se pasa, el aviso dice cuántas entran.`,
 				),
 				wordsBox,
 				errorsBox,

@@ -104,7 +104,7 @@ try {
 		assert.equal(requests.some((url) => /jla-live-(firebase|qr)\.js|127\.0\.0\.1:(9299|9200)/u.test(url)), false);
 	});
 	await step("aprobación y traspaso del tablero exacto al administrador autorizado", async () => {
-		await admin.getByRole("textbox", { name: "Palabra 1", exact: true }).fill("PRIVADAPRUEBA");
+		await admin.getByRole("textbox", { name: "Palabra 1", exact: true }).fill("PRIVADAPRUEB");
 		await admin.getByRole("button", { name: "Generar 3 variantes", exact: true }).click();
 		await admin.getByRole("button", { name: "Aprobar esta variante", exact: true }).click();
 		expectedBoard = await admin.evaluate(async () => {
@@ -165,7 +165,7 @@ try {
 		await admin.getByText("1/30 participantes · 1 conectados", { exact: true }).waitFor();
 		anaUid = await publicPlayerUid(ana.page);
 		assert.ok(anaUid);
-		assert.equal((await ana.page.locator("body").innerText()).includes("PRIVADAPRUEBA"), false);
+		assert.equal((await ana.page.locator("body").innerText()).includes("PRIVADAPRUEB"), false);
 		assert.equal(await ana.page.locator(".sopa-grid__cell").count(), 0);
 		assert.equal(await ana.page.evaluate(() => localStorage.getItem("jla.v2.sopa.liveSetup")), null);
 		assert.equal(await ana.page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), true);
@@ -211,7 +211,7 @@ try {
 		await projector.page.goto(projectorUrl);
 		await projector.page.getByText("2/30 participantes · 2 conectados", { exact: true }).waitFor();
 		assert.equal(await projector.page.locator("[data-action=lock],[data-action=kick],[data-action=end],[data-action=release],[data-action=create],[data-action=authenticate]").count(), 0);
-		assert.equal((await projector.page.locator("body").innerText()).includes("PRIVADAPRUEBA"), false);
+		assert.equal((await projector.page.locator("body").innerText()).includes("PRIVADAPRUEB"), false);
 		await projector.page.screenshot({ path: "/tmp/jla-live-lobby-projector.png", fullPage: true });
 		await admin.screenshot({ path: "/tmp/jla-live-lobby-admin.png", fullPage: true });
 	});
@@ -275,14 +275,14 @@ try {
 		await admin.getByRole("button", { name: "Ingreso cerrado durante la ronda" }).waitFor();
 		assert.equal(await admin.getByRole("button", { name: "Ingreso cerrado durante la ronda" }).isDisabled(), true);
 		await projector.page.locator("[data-round-target]").filter({ hasText: chosen.normalized }).waitFor();
-		assert.equal(await ana.page.locator("[data-round-cell]").count(), 400);
+		assert.equal(await ana.page.locator("[data-round-cell]").count(), 144);
 		const firstRow = await ana.page.locator('[data-round-cell="0"]').boundingBox();
 		assert.ok(firstRow && firstRow.y < 844, "la primera fila debe verse en el viewport móvil al iniciar la ronda");
 		assert.equal(await projector.page.locator("[data-action=start-round],[data-round-scores]").count(), 0);
 		const publicRound = await host.get(`rooms/${roomId}/round/public`);
 		assert.equal(publicRound.grid, expectedBoard.grid);
 		assert.equal(JSON.stringify(publicRound).includes("placements"), false);
-		const cell = (point) => ana.page.locator(`[data-round-cell="${point.row * 20 + point.col}"]`);
+		const cell = (point) => ana.page.locator(`[data-round-cell="${point.row * 12 + point.col}"]`);
 		await cell({ row: 0, col: 0 }).click();
 		await cell({ row: 0, col: 1 }).click();
 		await ana.page.locator("[data-round-feedback]").filter({ hasText: "No coincide" }).waitFor();
@@ -324,6 +324,27 @@ try {
 				true,
 				`desborde horizontal a ${size.width}x${size.height}`,
 			);
+			// S19: el tablero de 12 × 12 tiene que verse completo, sin desplazamiento horizontal,
+			// con celdas de al menos ~26 px.
+			const metrics = await ana.page.evaluate(() => {
+				const viewport = document.querySelector(".live-round__viewport");
+				const first = document.querySelector('[data-round-cell="0"]').getBoundingClientRect();
+				const last = document.querySelector('[data-round-cell="143"]').getBoundingClientRect();
+				return {
+					board: { width: viewport.clientWidth, scrollWidth: viewport.scrollWidth },
+					cell: { width: first.width, height: first.height },
+					last: { right: last.right, bottom: last.bottom, top: last.top },
+					innerWidth,
+				};
+			});
+			assert.ok(
+				metrics.board.scrollWidth <= metrics.board.width + 1,
+				`el tablero no necesita desplazamiento horizontal a ${size.width}px (${metrics.board.scrollWidth} > ${metrics.board.width})`,
+			);
+			assert.ok(metrics.cell.width >= 26, `celda de al menos 26 px a ${size.width}px: ${metrics.cell.width}`);
+			assert.ok(metrics.cell.height >= 26, `celda de al menos 26 px de alto a ${size.width}px: ${metrics.cell.height}`);
+			assert.ok(metrics.last.right <= metrics.innerWidth + 1, `la última columna entra en ${size.width}px: ${metrics.last.right}`);
+			assert.ok(metrics.last.top >= 0, "la última fila no queda por encima del viewport");
 			await ana.page.screenshot({ path: `/tmp/jla-live-round-player-${size.width}x${size.height}.png`, fullPage: true });
 		}
 		await ana.page.setViewportSize({ width: 390, height: 844 });
@@ -332,7 +353,7 @@ try {
 	await step("la solución revelada aparece en el teléfono y en la pantalla pública", async () => {
 		const chosen = Object.values(expectedBoard.placements)[0];
 		const direction = (await import("../src/core/sopa.js")).directionById(chosen.direction);
-		revealedCells = Array.from({ length: chosen.normalized.length }, (_, step) => (chosen.start.row + direction.dr * step) * 20 + chosen.start.col + direction.dc * step);
+		revealedCells = Array.from({ length: chosen.normalized.length }, (_, step) => (chosen.start.row + direction.dr * step) * 12 + chosen.start.col + direction.dc * step);
 		// El anfitrión termina la palabra y recién entonces puede revelar la ubicación (S15).
 		assert.equal(await admin.getByRole("button", { name: "Mostrar solución", exact: true }).isVisible(), false, "no se revela con la ronda en curso");
 		await admin.getByRole("button", { name: "Terminar la ronda ahora", exact: true }).click();
@@ -355,7 +376,7 @@ try {
 		assert.equal(storedReveal.answer, `r${chosen.start.row}c${chosen.start.col}-r${end.row}c${end.col}`, "la revelación es la solución privada del servidor");
 		assert.equal(typeof storedReveal.at, "number");
 		assert.equal(await admin.getByRole("button", { name: "Mostrar solución", exact: true }).isVisible(), false, "revelar no se repite");
-		assert.equal((await ana.page.locator("[data-round-cell]").count()), 400);
+		assert.equal((await ana.page.locator("[data-round-cell]").count()), 144);
 		await ana.page.screenshot({ path: "/tmp/jla-live-round-revealed-player.png", fullPage: true });
 		await projector.page.screenshot({ path: "/tmp/jla-live-round-revealed-projector.png", fullPage: true });
 	});
@@ -394,8 +415,8 @@ try {
 		assert.equal(await ana.page.locator("[data-reveal=true]").count(), 0, "la palabra nueva no hereda la solución anterior");
 		assert.equal(chosen.normalized === second.normalized, false);
 		await new Promise((done) => setTimeout(done, 1_100)); // Enfriamiento por identidad del servidor.
-		await ana.page.locator(`[data-round-cell="${second.start.row * 20 + second.start.col}"]`).click();
-		await ana.page.locator(`[data-round-cell="${end.row * 20 + end.col}"]`).click();
+		await ana.page.locator(`[data-round-cell="${second.start.row * 12 + second.start.col}"]`).click();
+		await ana.page.locator(`[data-round-cell="${end.row * 12 + end.col}"]`).click();
 		await ana.page.locator("[data-round-feedback]").filter({ hasText: /puntos/u }).waitFor();
 		await admin.locator("[data-round-scores]").filter({ hasText: "Ana:" }).waitFor();
 
@@ -415,7 +436,7 @@ try {
 		// ronda, así que es quien tiene que ver la pista marcada con su propio estilo.
 		const third = Object.values(expectedBoard.placements)[2];
 		const direction = (await import("../src/core/sopa.js")).directionById(third.direction);
-		const wordCells = Array.from({ length: third.normalized.length }, (_, index) => (third.start.row + direction.dr * index) * 20 + third.start.col + direction.dc * index);
+		const wordCells = Array.from({ length: third.normalized.length }, (_, index) => (third.start.row + direction.dr * index) * 12 + third.start.col + direction.dc * index);
 		const markedCells = (page) => page.evaluate(() => [...document.querySelectorAll("[data-round-cell]")]
 			.map((cell, index) => (cell.dataset.hint === "true" ? index : -1)).filter((index) => index >= 0));
 		await admin.locator("#round-word").selectOption(third.wordId);

@@ -166,7 +166,7 @@ try {
 		assert.equal(await page.locator(".panel--warning").count(), 0, "la pantalla no falla ni queda en blanco");
 	});
 
-	await step("hay diez campos editables con las palabras del mockup y acentos", async () => {
+	await step("hay diez campos editables con las palabras de S20 y el tope de 12 letras", async () => {
 		assert.equal(await page.locator(".live-setup__word-input").count(), 10);
 		const values = [];
 		for (let index = 1; index <= 10; index += 1) {
@@ -174,24 +174,37 @@ try {
 			assert.equal(await input.isEditable(), true, `la palabra ${index} debe ser editable`);
 			values.push(await input.inputValue());
 		}
+		assert.match(await page.locator(".live-setup__words .field__hint").first().textContent(), /hasta 12 letras/u, "la pantalla dice el tope de letras");
 		assert.deepEqual(values, [
-			"FE",
-			"CRUZ",
-			"PODER",
-			"CRISTO",
+			"LUCAS",
+			"ISAIAS",
 			"GRACIA",
-			"PECADO",
-			"JUSTICIA",
-			"EVANGELIO",
-			"SALVACIÓN",
-			"RECONCILIACIÓN",
+			"JUICIO",
+			"URGENCIA",
+			"COMA",
+			"PREDICAR",
+			"MENSAJE",
+			"TIEMPO",
+			"PAUSA",
 		]);
 		assert.equal(await page.locator(".live-setup__grid .sopa-grid__cell").count(), 0, "sin variantes todavía no hay cuadrícula");
 		assert.equal(await page.getByRole("button", { name: /Generar 3 variantes/u }).isEnabled(), true);
 	});
 
+	await step("una palabra de trece letras se rechaza con un mensaje claro y no deja generar", async () => {
+		await page.getByLabel("Palabra 10", { exact: true }).fill("ABCDEFGHIJKLM");
+		const errors = page.locator(".live-setup__errors");
+		await errors.waitFor();
+		assert.match(await errors.textContent(), /La palabra 10 supera las 12 letras\./u, "el mensaje nombra el tope de 12 letras");
+		assert.equal(await page.getByRole("button", { name: /Generar 3 variantes/u }).isDisabled(), true, "no se genera con una palabra que no entra");
+		assert.equal(await page.locator(".live-setup__grid .sopa-grid__cell").count(), 0);
+		await page.getByLabel("Palabra 10", { exact: true }).fill("PAUSA");
+		assert.equal(await page.locator(".live-setup__errors li").count(), 0, "volver a una palabra válida limpia el error");
+		assert.equal(await page.getByRole("button", { name: /Generar 3 variantes/u }).isEnabled(), true);
+	});
+
 	let customWord = "";
-	await step("una palabra propia reemplaza a la del mockup y se normaliza sin tildes", async () => {
+	await step("una palabra propia reemplaza a la de S20 y se normaliza sin tildes", async () => {
 		customWord = "ESPERANZA";
 		await page.getByLabel("Palabra 10", { exact: true }).fill(customWord);
 		const hint = page.locator(".live-setup__word-row").nth(9).locator(".word-row__normalized");
@@ -215,10 +228,10 @@ try {
 		await page.getByRole("button", { name: /Generar 3 variantes/u }).click();
 		await page.getByRole("button", { name: /Variante 3/u }).waitFor();
 		assert.equal(await page.locator(".variant-chip").count(), 3);
-		assert.equal(await page.locator(".live-setup__grid .sopa-grid__cell").count(), 400);
+		assert.equal(await page.locator(".live-setup__grid .sopa-grid__cell").count(), 144);
 		const record = await readStored(page);
 		assert.equal(record?.words[9].text, customWord, "la palabra propia queda guardada");
-		assert.equal(record?.size, 20);
+		assert.equal(record?.size, 12, "S19: el tablero guardado es de 12 × 12");
 		assert.equal(record?.wordCount, 10);
 		assert.equal(record?.difficulty, "medio");
 		assert.equal(record?.previews.length, 3);
@@ -239,7 +252,7 @@ try {
 		await page.locator(".live-setup__variants").getByText("Tablero aprobado", { exact: true }).waitFor();
 		assert.match(await page.locator(".variant-chip").nth(1).textContent(), /Aprobada/u);
 		approvedGrid = await gridLetters(page);
-		assert.equal(approvedGrid.length, 400);
+		assert.equal(approvedGrid.length, 144, "doce filas de doce letras");
 		const record = await readStored(page);
 		approvedId = record?.previews[1].id;
 		assert.equal(record?.approvedVariantId, approvedId);
@@ -254,7 +267,7 @@ try {
 		assert.equal(await page.getByRole("radio", { name: /Medio/u }).isChecked(), true);
 		assert.equal(await page.locator(".variant-chip").count(), 3);
 		assert.match(await page.locator(".variant-chip").nth(1).textContent(), /Aprobada/u);
-		assert.equal(await page.locator(".live-setup__grid .sopa-grid__cell").count(), 400);
+		assert.equal(await page.locator(".live-setup__grid .sopa-grid__cell").count(), 144);
 		assert.equal(await gridLetters(page), approvedGrid, "la cuadrícula leída es byte a byte la aprobada");
 		const record = await readStored(page);
 		assert.equal(record?.approvedVariantId, approvedId);
@@ -270,10 +283,10 @@ try {
 
 	await step("con el tablero cargado no hay desborde en 390 px ni en 360 px", async () => {
 		// Same page and same origin storage: resizing proves the real screen does not
-		// overflow with a 400-cell grid already rendered.
+		// overflow with a 144-cell grid already rendered.
 		await page.setViewportSize({ width: 390, height: 844 });
 		await page.waitForTimeout(150);
-		assert.equal(await page.locator(".live-setup__grid .sopa-grid__cell").count(), 400);
+		assert.equal(await page.locator(".live-setup__grid .sopa-grid__cell").count(), 144);
 		await assertNoPageOverflow(page, "390 px");
 		for (let index = 1; index <= 10; index += 1) {
 			assert.equal(await page.getByLabel(`Palabra ${index}`, { exact: true }).isVisible(), true, `la palabra ${index} debe verse en móvil`);
@@ -304,6 +317,57 @@ try {
 		assert.equal(await page.locator(".live-setup__grid .sopa-grid__cell").count(), 0);
 	});
 
+	await step("un tablero guardado de 20 × 20 pide volver a aprobar sin romper la página", async () => {
+		// Registro escrito por la versión anterior del configurador: 20 × 20, las palabras
+		// viejas y una variante aprobada de 400 celdas.
+		const { generateVariant } = await import("../src/core/sopa.js");
+		const oldWords = ["FE", "CRUZ", "PODER", "CRISTO", "GRACIA", "PECADO", "JUSTICIA", "EVANGELIO", "SALVACIÓN", "RECONCILIACIÓN"]
+			.map((text, index) => ({ id: `sopa-live-${index + 1}`, text }));
+		const previews = [0, 1, 2].map((index) => generateVariant({ words: oldWords, seed: `viejo-20-${index}` }).variant);
+		const staleRecord = {
+			version: 1,
+			size: 20,
+			wordCount: 10,
+			difficulty: "facil",
+			words: oldWords,
+			previews,
+			selectedVariantId: previews[0].id,
+			approvedVariantId: previews[0].id,
+			savedAt: new Date().toISOString(),
+		};
+		assert.equal(staleRecord.previews[0].grid.length, 400, "el registro viejo trae un tablero de 400 celdas");
+		const staleContext = await browser.newContext({ viewport: { width: 390, height: 844 } });
+		staleContext.setDefaultTimeout(8000);
+		await staleContext.addInitScript(({ key, record }) => localStorage.setItem(key, JSON.stringify(record)), { key: STORAGE_KEY, record: staleRecord });
+		const stale = await staleContext.newPage();
+		try {
+			stale.on("pageerror", (error) => problems.push(`pageerror tablero viejo: ${error.message}`));
+			await stale.goto(`${baseUrl}/${ROUTE_HASH}`);
+			await stale.getByRole("heading", { name: "Configurar tablero de sopa de letras" }).waitFor();
+			assert.equal(await stale.locator(".panel--warning").count(), 0, "la pantalla no falla ni queda en blanco");
+			assert.equal(await stale.locator(".live-setup__word-input").count(), 10, "las diez palabras siguen a la vista");
+			assert.match(await stale.locator(".live-setup__messages").textContent(), /20 × 20[^]*12 × 12/u, "el aviso explica el cambio de tamaño");
+			assert.equal(await stale.locator(".live-setup__grid .sopa-grid__cell").count(), 0, "no se muestra el tablero de 20 × 20");
+			assert.equal(await stale.locator(".live-setup__frozen").count(), 0, "no queda una aprobación vieja");
+			assert.equal(await stale.getByRole("button", { name: "Aprobar esta variante", exact: true }).count(), 0, "sin variantes no hay nada que aprobar");
+			// Las palabras viejas se conservan tal cual: RECONCILIACIÓN ya no entra en 12 letras.
+			assert.equal(await stale.getByLabel("Palabra 10", { exact: true }).inputValue(), "RECONCILIACIÓN", "el texto escrito no se pierde");
+			assert.match(await stale.locator(".live-setup__errors").textContent(), /La palabra 10 supera las 12 letras\./u);
+			assert.equal(await stale.getByRole("button", { name: /Generar 3 variantes/u }).isDisabled(), true, "primero hay que corregir la palabra que no entra");
+			await stale.getByLabel("Palabra 10", { exact: true }).fill("PAUSA");
+			assert.equal(await stale.locator(".live-setup__errors li").count(), 0, "con una palabra que entra no hay errores");
+			assert.equal(await stale.getByRole("button", { name: /Generar 3 variantes/u }).isEnabled(), true, "se puede generar el tablero nuevo");
+			await stale.getByRole("button", { name: /Generar 3 variantes/u }).click();
+			await stale.locator(".live-setup__grid .sopa-grid__cell").first().waitFor();
+			assert.equal(await stale.locator(".live-setup__grid .sopa-grid__cell").count(), 144, "el tablero nuevo es de 12 × 12");
+			const rewritten = await stale.evaluate((key) => JSON.parse(localStorage.getItem(key)), STORAGE_KEY);
+			assert.equal(rewritten.size, 12, "al generar se reescribe con el tamaño nuevo");
+			assert.equal(rewritten.approvedVariantId, "", "todavía no hay aprobación");
+		} finally {
+			await staleContext.close();
+		}
+	});
+
 	await step("si el navegador rechaza el guardado, la aprobación se muestra como solo de esta pantalla", async () => {
 		// A key-specific write failure: the board may stay approved in memory, but the
 		// panel must never claim it was saved or that it survives a reload.
@@ -326,7 +390,7 @@ try {
 			await blocked.getByRole("button", { name: "Aprobar esta variante", exact: true }).click();
 			assert.equal(await blocked.getByLabel("Palabra 1", { exact: true }).inputValue(), "AMOR", "la entrada no se pierde");
 			assert.match(await blocked.locator(".live-setup__status").textContent(), /^No se guardó: El navegador rechazó el guardado\./u);
-			assert.equal(await blocked.locator(".live-setup__grid .sopa-grid__cell").count(), 400, "el tablero sigue a la vista");
+			assert.equal(await blocked.locator(".live-setup__grid .sopa-grid__cell").count(), 144, "el tablero sigue a la vista");
 			assert.match(await blocked.locator(".variant-chip").nth(0).textContent(), /Aprobada/u, "la aprobación en memoria se conserva");
 			assert.equal(await blocked.evaluate((key) => localStorage.getItem(key), STORAGE_KEY), null, "no se escribió nada");
 			const frozen = blocked.locator(".live-setup__frozen");

@@ -1,10 +1,12 @@
 // Rondas de sopa: la grilla es pública, las soluciones no. Varias palabras por sala (S13):
 // el anfitrión anuncia cada palabra, ve el ranking acumulado entre rondas y descarga el total.
 import { el } from "./dom.js";
+import { LIVE_BOARD_SIZE } from "../core/sopa-live-setup.js";
 import { answerCells, selectionKey } from "../live/round/model.js";
 import { MAX_ROUNDS_PER_ROOM } from "../live/lobby/paths.js";
 
-const SIZE = 20;
+// S19: el tablero en vivo es de 12 × 12; la sopa clásica conserva su propio tamaño.
+const SIZE = LIVE_BOARD_SIZE;
 function point(button) {
   const index = Number(button?.dataset.roundCell);
   return Number.isInteger(index) && index >= 0 && index < SIZE * SIZE
@@ -54,7 +56,6 @@ export function createRoundView({ role, onStart, onSelect, onClose, onNext, onRe
     el("div", { class: "live-round__grid", "data-round-grid": "", role: "grid", "aria-label": "Tablero de sopa de letras" }));
   const grid = board.firstElementChild;
   zoom.addEventListener("input", () => grid.style.setProperty("--live-cell", `${zoom.value}px`));
-  grid.style.setProperty("--live-cell", `${zoom.value}px`);
   const actions = admin ? el("div", { class: "form-actions" }, closeButton, revealButton, nextButton) : null;
   const playing = el("div", { hidden: true }, goal, clock, revealNote, hintNote,
     actions,
@@ -228,7 +229,7 @@ export function createRoundView({ role, onStart, onSelect, onClose, onNext, onRe
       syncSetup();
     },
     draw(round) {
-      if (!round || round.schema !== "jla.live.round.v1" || typeof round.grid !== "string" || round.grid.length !== 400) return;
+      if (!round || round.schema !== "jla.live.round.v1" || typeof round.grid !== "string" || round.grid.length !== SIZE * SIZE) return;
       root.hidden = false;
       playing.hidden = false;
       hasBoard = true;
@@ -259,6 +260,9 @@ export function createRoundView({ role, onStart, onSelect, onClose, onNext, onRe
         disabled: !player,
       }, letter)));
       cells = [...grid.children];
+      // El zoom arranca ajustado al ancho del teléfono: el control muestra el tamaño real.
+      const rendered = cells[0]?.getBoundingClientRect?.().width;
+      if (Number.isFinite(rendered) && rendered > 0) zoom.value = String(Math.round(rendered));
       if (typeof round.closedAt === "number") markEnded();
     },
     /** No hay ronda viva: la palabra revelada sigue visible hasta la próxima (S15). */

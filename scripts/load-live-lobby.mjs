@@ -346,7 +346,7 @@ async function runScenario(meter) {
 	let result;
 	try {
 		await deadline(() => resetDatabase(), "la limpieza inicial del emulador", READ_TIMEOUT_MS);
-		// La configuración aprobada del tablero es la misma que usa la pantalla (20×20, 10 palabras).
+		// La configuración aprobada del tablero es la misma que usa la pantalla (12×12, 10 palabras de S20).
 		const setup = approvedSetup();
 		const prepared = prepareBoardArtifact(setup);
 		if (!prepared.ok) throw new Error(prepared.error);

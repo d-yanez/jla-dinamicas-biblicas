@@ -48,12 +48,41 @@ test("crea sala, tablero y código en una escritura y el código resuelve a la s
 
 	const storedBoard = await ownerGet(`rooms/${roomId}/board`);
 	assert.equal(storedBoard.grid, board.grid);
-	assert.equal(storedBoard.size, 20);
+	assert.equal(storedBoard.size, 12, "S19: la sala guarda un tablero de 12 × 12");
 	assert.equal(storedBoard.wordCount, 10);
 	assert.equal(Object.keys(storedBoard.placements).length, 10);
 	// Sólo el tablero aprobado: nada de las otras dos propuestas.
 	const whole = await ownerGet(`rooms/${roomId}`);
 	assert.equal("previews" in whole, false);
+});
+
+test("el servidor rechaza un tablero de 20 × 20: la sala no queda creada", async (t) => {
+	const host = await openHost();
+	t.after(() => host.close());
+	const prepared = prepareBoardArtifact(approvedSetup());
+	assert.equal(prepared.ok, true);
+	const board = prepared.board;
+	const cases = [
+		["tamaño 20", { ...board, size: 20 }],
+		["cuadrícula de 400", { ...board, grid: "A".repeat(400) }],
+		[
+			"inicio en la fila 12",
+			{ ...board, placements: { ...board.placements, 0: { ...board.placements[0], start: { row: 12, col: 0 } } } },
+		],
+		[
+			"inicio en la columna 12",
+			{ ...board, placements: { ...board.placements, 0: { ...board.placements[0], start: { row: 0, col: 12 } } } },
+		],
+	];
+	let code = 100000;
+	for (const [label, forged] of cases) {
+		const roomId = `room-board-${code}`;
+		const update = payloadFor({ roomId, code: String(code), hostUid: host.uid, board: forged });
+		await assert.rejects(() => host.update(update), (error) => error.code === "PERMISSION_DENIED", label);
+		assert.equal(await ownerGet(`rooms/${roomId}`), null, `${label}: no debe quedar una sala a medio crear`);
+		assert.equal(await ownerGet(`roomCodes/${code}`), null, `${label}: tampoco su código`);
+		code += 1;
+	}
 });
 
 test("sin el código no se crea la sala: no queda nada a medias", async (t) => {

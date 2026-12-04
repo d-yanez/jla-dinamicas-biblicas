@@ -61,8 +61,8 @@ async function seedViewer(roomId, uid, slot) {
 async function seedPublicRound(roomId) {
 	await ownerSet(`rooms/${roomId}/round/public`, {
 		schema: "jla.live.round.v1",
-		grid: "A".repeat(400),
-		size: 20,
+		grid: "A".repeat(144),
+		size: 12,
 		target: "LUZ",
 		durationMs: 60_000,
 		openedAt: Date.now(),
