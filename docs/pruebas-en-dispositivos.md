@@ -75,7 +75,7 @@ Marcar cada punto y anotar el equipo y el navegador si algo falla.
 
 ## Uso del plan gratuito (medido en emulador, T5)
 
-Una partida de 30 jugadores con 10 preguntas usa unas 32 conexiones de 100, ocupa como
-máximo unos 100 KB mientras se juega y 0 B después de **Terminar y borrar**, y descarga
-del orden de 9 MB. Son estimaciones locales: el uso real se confirma en
+Una partida de 30 jugadores con 10 preguntas en una misma sala usa 32 conexiones de 100,
+ocupa como máximo unos 37 KB mientras se juega y 0 B después de **Terminar y borrar**, y
+descarga unos 14 MB contando un margen ×2 (alrededor de 700 partidas por mes en 10 GB). Son estimaciones locales: el uso real se confirma en
 **Realtime Database → Usage** después de esta prueba.

@@ -1,6 +1,8 @@
-// One local Sopa round: the 20×20 grid is public, the answer coordinates are not.
+// Rondas de sopa: la grilla es pública, las soluciones no. Varias palabras por sala (S13):
+// el anfitrión anuncia cada palabra, ve el ranking acumulado entre rondas y descarga el total.
 import { el } from "./dom.js";
 import { selectionKey } from "../live/round/model.js";
+import { MAX_ROUNDS_PER_ROOM } from "../live/lobby/paths.js";
 
 const SIZE = 20;
 function point(button) {
@@ -9,42 +11,82 @@ function point(button) {
     ? { row: Math.floor(index / SIZE), col: index % SIZE } : null;
 }
 
-export function createRoundView({ role, onStart, onSelect }) {
+export function createRoundView({ role, onStart, onSelect, onClose, onNext }) {
   const admin = role === "admin";
   const player = role === "player";
   const root = el("section", { class: "panel live-round", "data-live-round": "", hidden: true },
-    el("h2", {}, "Ronda de sopa de letras"));
+    el("h2", {}, "Rondas de sopa de letras"));
+  const progress = admin ? el("p", { class: "field__hint", "data-round-progress": "", role: "status" }, `Hasta ${MAX_ROUNDS_PER_ROOM} palabras por sala.`) : null;
+  const status = el("p", { class: "live-lobby__state", "data-round-status": "", role: "status", "aria-live": "polite" });
+  const accumulated = player ? el("p", { "data-round-accumulated": "", role: "status" }) : null;
   const goal = el("p", { "data-round-target": "", role: "status" });
   const clock = el("p", { "data-round-timer": "", role: "timer" });
   const feedback = el("p", { "data-round-feedback": "", role: "status", "aria-live": "polite" });
   const word = el("select", { id: "round-word", class: "input" });
   const duration = el("input", { id: "round-duration", class: "input", type: "number", min: "10", max: "600", step: "1", value: "60" });
+  const startButton = el("button", { type: "submit", class: "btn btn--primary", "data-action": "start-round" }, "Iniciar ronda");
   const setup = admin ? el("form", { class: "live-round__setup" },
     el("label", { for: "round-word" }, "Palabra que se anuncia"), word,
     el("label", { for: "round-duration" }, "Duración en segundos (10–600)"), duration,
-    el("button", { type: "submit", class: "btn btn--primary", "data-action": "start-round" }, "Iniciar ronda")) : null;
+    startButton) : null;
   setup?.addEventListener("submit", (event) => {
     event.preventDefault();
     void onStart({ wordId: word.value, durationMs: Number(duration.value) * 1000 });
   });
+  // Ronda en curso: el anfitrión puede cerrarla antes de tiempo (S13) y, al terminar, lanzar
+  // la palabra siguiente. Los botones viven fuera del formulario de preparación.
+  const closeButton = admin ? el("button", { class: "btn btn--ghost", type: "button", "data-action": "close-round", hidden: true, onclick: () => void onClose?.() }, "Terminar la ronda ahora") : null;
+  const nextButton = admin ? el("button", { class: "btn btn--primary", type: "button", "data-action": "next-round", hidden: true, onclick: () => void onNext?.() }, "Siguiente palabra") : null;
+  const rankingToggle = admin ? el("button", { class: "btn btn--ghost", type: "button", "data-action": "ranking-toggle", "aria-expanded": "false", onclick: () => toggleRanking() }, "Ver ranking") : null;
+  const ranking = admin || role === "viewer"
+    ? el("ol", { class: "live-round__ranking", "data-round-ranking": "", "aria-label": "Ranking acumulado de la partida", hidden: true })
+    : null;
   if (setup) root.append(setup);
+  if (progress) root.append(progress);
   const zoom = el("input", { id: "round-zoom", type: "range", min: "22", max: "48", step: "2", value: "32" });
   const board = el("div", { class: "live-round__viewport" },
     el("div", { class: "live-round__grid", "data-round-grid": "", role: "grid", "aria-label": "Tablero de sopa de letras" }));
   const grid = board.firstElementChild;
   zoom.addEventListener("input", () => grid.style.setProperty("--live-cell", `${zoom.value}px`));
   grid.style.setProperty("--live-cell", `${zoom.value}px`);
+  const actions = admin ? el("div", { class: "form-actions" }, closeButton, nextButton) : null;
   const playing = el("div", { hidden: true }, goal, clock,
+    actions,
     el("label", { for: "round-zoom" }, "Zoom del tablero"), zoom,
     el("p", { class: "field__hint" }, player ? "Arrastrá una línea o elegí la primera y la última letra. Podés volver a intentar sin perder puntos." : "Tablero público: las soluciones siguen privadas."),
     board, feedback);
   root.append(playing);
+  // Debajo del tablero: el acumulado propio y el estado entre rondas no empujan la grilla
+  // fuera de la pantalla móvil (360x640 / 390x844).
+  if (accumulated) root.append(accumulated);
+  root.append(status);
   const scores = admin ? el("ol", { "data-round-scores": "", "aria-label": "Puntajes de esta ronda" }) : null;
   if (scores) root.append(scores);
+  if (ranking) {
+    if (rankingToggle) root.append(rankingToggle);
+    root.append(ranking);
+  }
   let active;
+  let ended = false;
   let anchor;
   let dragging;
   let cells = [];
+
+  function toggleRanking() {
+    if (!ranking || !rankingToggle) return;
+    ranking.hidden = !ranking.hidden;
+    rankingToggle.setAttribute("aria-expanded", String(!ranking.hidden));
+    rankingToggle.textContent = ranking.hidden ? "Ver ranking" : "Ocultar ranking";
+  }
+
+  /** La ronda terminó (reloj del servidor o cierre del anfitrión): no admite más selecciones. */
+  function markEnded() {
+    if (ended) return;
+    ended = true;
+    cells.forEach((cell) => { cell.disabled = true; });
+    clock.textContent = typeof active?.closedAt === "number" ? "La ronda terminó" : "Tiempo terminado";
+    if (admin) { closeButton.hidden = true; nextButton.hidden = false; }
+  }
 
   function highlight(from, to) {
     const deltaRow = to.row - from.row;
@@ -66,7 +108,7 @@ export function createRoundView({ role, onStart, onSelect }) {
   if (player) {
     grid.addEventListener("pointerdown", (event) => {
       const initial = point(event.target.closest("[data-round-cell]"));
-      if (!initial || !active) return;
+      if (!initial || !active || ended) return;
       dragging = { initial, from: anchor ?? initial };
       highlight(dragging.from, initial);
       event.preventDefault();
@@ -91,38 +133,73 @@ export function createRoundView({ role, onStart, onSelect }) {
     grid.addEventListener("click", (event) => {
       if (event.detail !== 0) return; // pointerup already handles mouse and touch
       const to = point(event.target.closest("[data-round-cell]"));
-      if (!to || !active) return;
+      if (!to || !active || ended) return;
       if (anchor) commit(anchor, to);
       else { anchor = to; highlight(to, to); feedback.textContent = "Ahora elegí la última letra."; }
     });
   }
   return {
     root,
+    /** Palabras todavía disponibles del tablero aprobado; el contador sale de las usadas. */
     words(options) {
-      if (!admin || !Array.isArray(options) || options.length === 0) return;
-      word.replaceChildren(...options.map(({ wordId, text }) => el("option", { value: wordId }, text)));
+      if (!admin || !Array.isArray(options)) return;
+      const available = options.filter((option) => option?.used !== true);
+      const used = options.length - available.length;
+      word.replaceChildren(...available.map(({ wordId, text }) => el("option", { value: wordId }, text)));
+      startButton.disabled = available.length === 0;
+      startButton.dataset.ineligible = String(available.length === 0);
+      if (progress) {
+        progress.textContent = available.length === 0
+          ? `Se jugaron las ${MAX_ROUNDS_PER_ROOM} palabras de esta sala. Descargá el ranking y terminá la partida.`
+          : `Palabra ${used + 1} de ${Math.min(options.length, MAX_ROUNDS_PER_ROOM)} · quedan ${available.length} del tablero aprobado.`;
+      }
+      status.textContent = used === 0 ? "" : "Ronda cerrada: elegí la próxima palabra y su duración.";
       root.hidden = false;
+      // Entre rondas se vuelve al formulario; con una ronda viva el formulario sigue oculto.
+      if (setup) setup.hidden = !playing.hidden;
     },
     draw(round) {
       if (!round || round.schema !== "jla.live.round.v1" || typeof round.grid !== "string" || round.grid.length !== 400) return;
       root.hidden = false;
-      setup && (setup.hidden = true);
+      if (setup) setup.hidden = true;
       playing.hidden = false;
-      if (active?.openedAt === round.openedAt) return;
+      if (active?.openedAt === round.openedAt) {
+        active = { ...active, closedAt: round.closedAt };
+        if (typeof round.closedAt === "number") markEnded();
+        return;
+      }
       active = round;
+      ended = false;
+      status.textContent = "";
+      feedback.textContent = "";
+      if (closeButton) closeButton.hidden = typeof round.closedAt === "number";
+      if (nextButton) nextButton.hidden = true;
       goal.textContent = `Buscá: ${round.target}`;
+      clock.textContent = "";
       grid.replaceChildren(...[...round.grid].map((letter, index) => el("button", {
         type: "button", class: "live-round__cell", "data-round-cell": String(index),
         "aria-label": `Fila ${Math.floor(index / SIZE) + 1}, columna ${index % SIZE + 1}, ${letter}`, "aria-pressed": "false",
         disabled: !player,
       }, letter)));
       cells = [...grid.children];
+      if (typeof round.closedAt === "number") markEnded();
+    },
+    /** No hay ronda viva: esperando la palabra del anfitrión (jugador) o entre rondas. */
+    betweenRounds() {
+      active = undefined;
+      ended = false;
+      playing.hidden = true;
+      if (closeButton) closeButton.hidden = true;
+      if (nextButton) nextButton.hidden = true;
+      status.textContent = admin
+        ? "Ronda archivada en el ranking acumulado."
+        : player ? "Esperando la próxima palabra del anfitrión." : "Ronda archivada: esperando la próxima palabra.";      root.hidden = root.hidden && !admin;
     },
     tick(nowMs) {
-      if (!active) return;
+      if (!active || ended) return;
       const remaining = Math.max(0, active.openedAt + active.durationMs - nowMs);
       clock.textContent = remaining > 0 ? `Quedan ${Math.ceil(remaining / 1000)} segundos` : "Tiempo terminado";
-      if (remaining === 0) cells.forEach((cell) => { cell.disabled = true; });
+      if (remaining === 0) markEnded();
     },
     result(message, score) {
       feedback.textContent = typeof score === "number" ? `${message} ${score} puntos.` : message;
@@ -131,6 +208,21 @@ export function createRoundView({ role, onStart, onSelect }) {
     leaderboard(entries) {
       if (!scores) return;
       scores.replaceChildren(...entries.map(({ name, score }) => el("li", {}, `${name}: ${score} puntos`)));
+    },
+    /** Ranking acumulado: posiciones compartidas en empate, una fila por jugador. */
+    ranking(entries) {
+      if (!ranking) return;
+      ranking.replaceChildren(...(entries ?? []).map(({ position, alias, score }) =>
+        el("li", { class: "live-round__ranking-row" }, `${position}. ${alias} · ${score} puntos`)));
+      if (!admin) {
+        ranking.hidden = (entries ?? []).length === 0;
+        if (!ranking.hidden) root.hidden = false;
+      }
+    },
+    /** Puntaje acumulado propio del jugador, con la ronda en curso si ya respondió. */
+    accumulated(text) {
+      if (!accumulated) return;
+      accumulated.textContent = text;
     },
   };
 }

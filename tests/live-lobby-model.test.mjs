@@ -977,6 +977,7 @@ test("las reglas siguen siendo de hoja exacta y el código exige sala viva", asy
 		["viewerSlots", room.viewerSlots[".read"]],
 		["presence", room.presence[".read"]],
 		["round/public", room.round.public[".read"]],
+		["rounds", room.rounds[".read"]],
 	]) {
 		assert.match(read, /hostUid/u, `${label}: el anfitrión sigue leyendo`);
 		assert.match(read, /createdAt'\)\.val\(\) \+ 86400000/u, `${label}: la lectura de miembro/espectador vence`);
@@ -1260,4 +1261,132 @@ test("los textos del sitio publicado son neutros y el anfitrión entra con Googl
 		assert.match(copy.allowlistUidLabel, /UID/u);
 		assert.match(copy.allowlistHint, /allowlist/u);
 	}
+});
+
+
+// --- T5b: rondas seguidas, tope de diez y ranking acumulado (S13) -------------------
+
+test("las reglas acotan las rondas seguidas: archivo único por índice, tope y palabra única", async () => {
+	const { readFile } = await import("node:fs/promises");
+	const { MAX_ROUNDS_PER_ROOM, isRoundIndex, isRoundWord } = await import("../src/live/lobby/paths.js");
+	const { nextRoundIndex } = await import("../src/live/round/model.js");
+	const rules = JSON.parse(await readFile(new URL("../firebase/live/database.rules.json", import.meta.url), "utf8")).rules;
+	assert.equal(MAX_ROUNDS_PER_ROOM, 10);
+	assert.equal(isRoundIndex(0), true);
+	assert.equal(isRoundIndex("9"), true);
+	assert.equal(isRoundIndex(10), false);
+	assert.equal(isRoundIndex("10"), false);
+	assert.equal(isRoundWord("CRUZ"), true);
+	assert.equal(isRoundWord("cruz"), false);
+	assert.equal(nextRoundIndex({}), 0);
+	assert.equal(nextRoundIndex({ 0: {}, 1: {}, 3: {} }), 2, "reusa el primer índice libre");
+	assert.equal(nextRoundIndex(Object.fromEntries(Array.from({ length: 10 }, (_, index) => [String(index), {}]))), null, "diez rondas agotan la sala");
+
+	const room = rules.rooms["$roomId"];
+	// La ronda viva sólo se borra entera, por el anfitrión, y sólo cuando ya terminó.
+	const roundDelete = room.round[".write"];
+	assert.match(roundDelete, /!newData\.exists\(\)/u, "la ronda no se escribe: sólo se borra entera");
+	assert.match(roundDelete, /hostUid'\)\.val\(\) === auth\.uid/u, "sólo el anfitrión dueño la cierra");
+	assert.match(roundDelete, /data\.child\('public'\)\.child\('openedAt'\)\.isNumber\(\)/u, "exige una ronda abierta");
+	assert.match(roundDelete, /data\.child\('public'\)\.child\('closedAt'\)\.isNumber\(\)/u, "vale el cierre del anfitrión");
+	assert.match(roundDelete, /now >= data\.child\('public'\)\.child\('openedAt'\)\.val\(\) \+ data\.child\('public'\)\.child\('durationMs'\)\.val\(\)/u, "o el fin del reloj del servidor");
+
+	// Cierre adelantado: una sola marca del servidor sobre la ronda viva.
+	const closedAt = room.round.public.closedAt[".write"];
+	assert.match(closedAt, /newData\.val\(\) === now/u);
+	assert.match(closedAt, /!data\.exists\(\)/u);
+	assert.match(closedAt, /hostUid'\)\.val\(\) === auth\.uid/u);
+
+	// Tope de diez: la apertura exige al menos un índice libre de 0..9.
+	const openedAt = room.round.public.openedAt[".write"];
+	for (let index = 0; index < MAX_ROUNDS_PER_ROOM; index += 1) {
+		const free = `!root.child('rooms').child($roomId).child('rounds').child('${index}').exists()`;
+		assert.equal(openedAt.includes(free), true, `la ronda once no entra por el índice ${index}`);
+	}
+	assert.equal(openedAt.includes("numChildren"), false, "el emulador no ofrece numChildren: el tope se enumera");
+	assert.match(openedAt, /!root\.child\('rooms'\)\.child\(\$roomId\)\.child\('round'\)\.exists\(\)/u, "una ronda viva por vez");
+
+	// Ninguna palabra se anuncia dos veces en la misma sala.
+	assert.match(room.round.public.target[".write"], /usedWords/u);
+	assert.match(room.round.public.target[".write"], /!root\.child\('rooms'\)\.child\(\$roomId\)\.child\('usedWords'\)\.child\(newData\.val\(\)\)\.exists\(\)/u);
+	const mark = room.usedWords["$word"][".write"];
+	assert.match(mark, /!data\.exists\(\)/u, "la marca se escribe una sola vez");
+	assert.match(mark, /newData\.val\(\) === true/u);
+	assert.match(mark, /newData\.parent\(\)\.parent\(\)\.child\('round'\)\.child\('public'\)\.child\('target'\)\.val\(\) === \$word/u, "la marca es la palabra anunciada en la misma escritura");
+	assert.equal(room.usedWords[".write"], false);
+
+	// Archivo por ronda: copia exacta y una sola vez por índice.
+	const archive = room.rounds["$round"];
+	for (const field of ["schema", "target", "openedAt", "durationMs"]) {
+		const rule = archive[field][".write"];
+		assert.match(rule, /\$round\.matches\(\/\^\[0-9\]\$\/\)/u, `${field}: el índice es 0..9`);
+		assert.match(rule, /!data\.parent\(\)\.exists\(\)/u, `${field}: el índice no se pisa`);
+		assert.match(rule, /!newData\.parent\(\)\.parent\(\)\.parent\(\)\.child\('round'\)\.exists\(\)/u, `${field}: archivar exige que la ronda viva desaparezca`);
+	}
+	for (const field of ["target", "openedAt", "durationMs"]) {
+		assert.match(archive[field][".write"], new RegExp(`newData\\.val\\(\\) === root\\.child\\('rooms'\\).*child\\('round'\\)\\.child\\('public'\\)\\.child\\('${field}'\\)\\.val\\(\\)`, "u"), `${field}: copia el valor del servidor`);
+	}
+	assert.match(archive.schema[".write"], /jla\.live\.round-archive\.v1/u);
+	assert.equal(archive[".write"], false, "el archivo no se escribe como contenedor");
+	assert.equal(archive.receipts[".write"], false);
+	const receipt = archive.receipts["$uid"][".write"];
+	assert.match(receipt, /!data\.parent\(\)\.parent\(\)\.exists\(\)/u, "el comprobante archivado no se pisa");
+	assert.match(receipt, /newData\.parent\(\)\.parent\(\)\.parent\(\)\.parent\(\)\.child\('round'\)\.exists\(\)/u);
+	assert.match(receipt, /root\.child\('rooms'\)\.child\(\$roomId\)\.child\('round'\)\.child\('receipts'\)\.child\(\$uid\)\.child\('receivedAt'\)\.isNumber\(\)/u, "sólo se archiva un comprobante real");
+	assert.match(receipt, /newData\.val\(\) === root\.child\('rooms'\)\.child\(\$roomId\)\.child\('round'\)\.child\('receipts'\)\.child\(\$uid\)\.child\('receivedAt'\)\.val\(\)/u, "la marca copiada es exactamente la del servidor");
+	assert.match(receipt, /\$round\.matches\(\/\^\[0-9\]\$\/\)/u);
+
+	// El cierre adelantado corta los envíos de la ronda viva.
+	for (const [label, rule] of [
+		["attempt/answerKey", room.round.attempts["$uid"].answerKey[".write"]],
+		["receipt/receivedAt", room.round.receipts["$uid"].receivedAt[".write"]],
+	]) {
+		assert.match(rule, /child\('public'\)\.child\('closedAt'\)\.exists\(\)/u, `${label}: una ronda cerrada no recibe envíos`);
+	}
+});
+
+test("el ranking acumulado suma rondas, comparte empates y deja en cero a quien no respondió", async () => {
+	const { buildCumulativeRanking, buildRankingCsv } = await import("../src/live/lobby/ranking.js");
+	const archives = {
+		0: { target: "FE", openedAt: 10_000, durationMs: 30_000, receipts: { ana: 10_000, beto: 25_000 } },
+		1: { target: "CRUZ", openedAt: 100_000, durationMs: 30_000, receipts: { ana: 100_000, caro: 115_000 } },
+	};
+	const ranking = buildCumulativeRanking({
+		archives,
+		roster: [
+			{ uid: "ana", alias: "Ana" },
+			{ uid: "beto", alias: "Beto" },
+			{ uid: "caro", alias: "Caro" },
+			{ uid: "dani", alias: "Dani" },
+		],
+	});
+	assert.deepEqual(ranking.map((row) => [row.position, row.alias, row.score, row.rounds]), [
+		[1, "Ana", 2000, 2],
+		[2, "Beto", 750, 1],
+		[2, "Caro", 750, 1],
+		[4, "Dani", 0, 0],
+	]);
+	const csv = buildRankingCsv(ranking);
+	assert.equal(csv, "\uFEFFposicion,alias,puntaje\r\n1,Ana,2000\r\n2,Beto,750\r\n2,Caro,750\r\n4,Dani,0");
+});
+
+test("un comprobante fuera de la ventana del servidor no suma y un reintento no descuenta", async () => {
+	const { buildCumulativeRanking } = await import("../src/live/lobby/ranking.js");
+	const ranking = buildCumulativeRanking({
+		archives: {
+			0: { openedAt: 10_000, durationMs: 30_000, receipts: { ana: 10_000, beto: 40_000, caro: 9_999 } },
+		},
+		roster: [{ uid: "ana", alias: "Ana" }, { uid: "beto", alias: "Beto" }, { uid: "caro", alias: "Caro" }],
+	});
+	// ana responde al abrir: 1000. beto llega justo al cierre y caro antes de abrir: fuera de la
+	// ventana del servidor, así que suman 0 y no pierden nada de otras rondas.
+	assert.deepEqual(ranking.map((row) => [row.position, row.alias, row.score, row.rounds]), [
+		[1, "Ana", 1000, 1],
+		[2, "Beto", 0, 0],
+		[2, "Caro", 0, 0],
+	]);
+	const empty = buildCumulativeRanking({});
+	assert.deepEqual(empty, []);
+	assert.deepEqual(buildCumulativeRanking({ archives: { 0: { openedAt: 1, durationMs: 30_000, receipts: { ana: 1 } } }, roster: [{ uid: "ana", alias: "Ana" }] }).map((row) => row.score), [1000]);
+	assert.deepEqual(buildCumulativeRanking({ archives: null, roster: [{ uid: "ana", alias: "Ana" }] }).map((row) => [row.position, row.score]), [[1, 0]], "sin rondas todos quedan en cero, sin desaparecer");
 });

@@ -1,8 +1,10 @@
 // Public round preparation and read-only scoring projection. Security is enforced by
 // emulator rules; these functions cannot authorize a score or a membership by themselves.
 import { pathCells, directionById, SOPA_SIZE } from "../../core/sopa.js";
+import { MAX_ROUNDS_PER_ROOM } from "../lobby/paths.js";
 
 export const ROUND_SCHEMA = "jla.live.round.v1";
+export const ROUND_ARCHIVE_SCHEMA = "jla.live.round-archive.v1";
 export const ROUND_DEFAULT_DURATION_MS = 60_000;
 export const ROUND_MIN_DURATION_MS = 10_000;
 export const ROUND_MAX_DURATION_MS = 600_000;
@@ -61,4 +63,41 @@ export function scoreReceipt(round, receivedAt) {
   }
   const remainingMs = openedAt + durationMs - receivedAt;
   return { ok: true, remainingMs, score: 500 + Math.round(500 * remainingMs / durationMs) };
+}
+
+/**
+ * Índice libre para archivar la ronda que acaba de terminar: el primero de 0..9 sin usar, o
+ * `null` si la sala ya jugó sus `MAX_ROUNDS_PER_ROOM` palabras. El servidor repite el tope.
+ */
+export function nextRoundIndex(archives) {
+  const used = new Set(
+    Object.keys(archives ?? {}).filter((key) => Number.isInteger(Number(key)) && Number(key) >= 0 && Number(key) < MAX_ROUNDS_PER_ROOM),
+  );
+  for (let index = 0; index < MAX_ROUNDS_PER_ROOM; index += 1) {
+    if (!used.has(String(index))) return index;
+  }
+  return null;
+}
+
+/**
+ * Puntaje acumulado por jugador (S13): suma de los comprobantes que el servidor ya validó en
+ * cada ronda archivada. Nunca hay un nodo de puntaje escrito por el cliente: lo único que se
+ * suma son marcas de recepción del servidor copiadas por el anfitrión con igualdad exacta.
+ * Un jugador sin comprobante en una ronda suma cero y no pierde lo ya ganado.
+ */
+export function cumulativeScores(archives) {
+  const totals = new Map();
+  const rounds = Object.values(archives ?? {}).filter((archive) => archive && typeof archive === "object");
+  for (const archive of rounds) {
+    const round = { openedAt: archive.openedAt, durationMs: archive.durationMs };
+    for (const [uid, receivedAt] of Object.entries(archive.receipts ?? {})) {
+      const scored = scoreReceipt(round, receivedAt);
+      if (!scored.ok || typeof uid !== "string" || uid.length === 0) continue;
+      const total = totals.get(uid) ?? { uid, score: 0, rounds: 0 };
+      total.score += scored.score;
+      total.rounds += 1;
+      totals.set(uid, total);
+    }
+  }
+  return [...totals.values()];
 }

@@ -3,7 +3,7 @@ import { createLobbyView } from "../ui/live-lobby.js";
 import { toHash } from "../core/router.js";
 import {
 	createLiveClient, createJoinQrDataUrl, hostAllowlistMessage, liveRoomLinks,
-	prepareBoardArtifact, resolveLiveMode, isRoomId, buildRankingCsv, LIVE_ERROR,
+	prepareBoardArtifact, resolveLiveMode, isRoomId, buildCumulativeRanking, buildRankingCsv, LIVE_ERROR,
 } from "./lobby/index.js";
 
 /** Ruta base de la página (la del sitio publicado incluye la barra final). */
@@ -31,6 +31,7 @@ export function renderLobbyScreen({ role, params, setup }) {
 	let roundSnapshot;
 	let receipts;
 	let ownReceipt;
+	let archives;
 	let serverOffset = 0;
 	let lastGuessAt = 0;
 	const stops = new Set();
@@ -49,6 +50,18 @@ export function renderLobbyScreen({ role, params, setup }) {
 			await client.startRound(room.roomId, input);
 			view.say("Ronda iniciada. El servidor registra el tiempo y valida las respuestas.");
 		}),
+		// S13: el anfitrión cierra la palabra en curso y, al terminar, archiva y anuncia la siguiente.
+		closeRound: () => run(async () => {
+			await client.closeRound(room.roomId);
+			view.say("Ronda cerrada. Cuando quieras, anunciá la siguiente palabra.");
+		}),
+		nextRound: () => run(async (alive) => {
+			const archived = await client.archiveRound(room.roomId);
+			if (!alive()) return;
+			await refreshWords();
+			if (!alive()) return;
+			view.say(`Ronda ${archived.index + 1} guardada en el ranking acumulado (${archived.receipts} respuesta(s)). Elegí la próxima palabra del tablero aprobado.`);
+		}),
 		selectAnswer: (start, end) => run(async () => {
 			if (!roundSnapshot) return;
 			if (Date.now() - lastGuessAt < 1_000) { view.roundResult("Esperá un segundo antes de intentar otra selección."); return; }
@@ -57,6 +70,7 @@ export function renderLobbyScreen({ role, params, setup }) {
 			if (!result.accepted) { view.roundResult(result.reason); return; }
 			const calculated = client.roundScore(roundSnapshot, result.receipt);
 			if (calculated.ok) view.roundResult(result.alreadyCredited ? "Respuesta ya registrada:" : "¡Correcto!", calculated.score);
+			showCumulative();
 		}),
 		lock: () => run(async () => { await client.setLocked(room.roomId, !snapshot?.locked); view.say("Se actualizó el ingreso a la sala."); }),
 		release: () => run(async () => {
@@ -70,7 +84,7 @@ export function renderLobbyScreen({ role, params, setup }) {
 		end: () => run(async (alive) => {
 			if (!room) return;
 			const filename = `jla-live-ranking-${room.code}.csv`;
-			view.downloadRanking(filename, buildRankingCsv(rankingEntries()));
+			view.downloadRanking(filename, buildRankingCsv(cumulativeRanking()));
 			const confirmed = globalThis.confirm?.(
 				`El ranking se descargó como ${filename}. ¿Borrar ahora todos los datos de la partida (sala, código y puntajes)?`,
 			);
@@ -210,15 +224,52 @@ export function renderLobbyScreen({ role, params, setup }) {
 		})).sort((a, b) => b.score - a.score));
 	}
 
-	/** Puntaje final por jugador: el comprobante del servidor o cero si no respondió. */
-	function scoreFor(uid) {
-		if (!roundSnapshot || !receipts?.[uid]) return 0;
-		const calculated = client.roundScore(roundSnapshot, receipts[uid]);
-		return calculated.ok ? (calculated.score ?? 0) : 0;
+	/**
+	 * Rondas que cuenta el ranking acumulado. El anfitrión ve además la ronda viva (tiene sus
+	 * comprobantes); jugadores y pantalla ven las rondas ya archivadas, que es el ranking
+	 * parcial entre rondas que pide S13.
+	 */
+	function cumulativeArchives() {
+		const merged = { ...(archives ?? {}) };
+		if (role === "admin" && roundSnapshot && receipts && typeof roundSnapshot.openedAt === "number") {
+			merged.live = {
+				target: roundSnapshot.target,
+				openedAt: roundSnapshot.openedAt,
+				durationMs: roundSnapshot.durationMs,
+				receipts: Object.fromEntries(Object.entries(receipts).map(([uid, receipt]) => [uid, receipt?.receivedAt])),
+			};
+		}
+		return merged;
 	}
 
-	function rankingEntries() {
-		return (snapshot?.roster ?? []).map((person) => ({ alias: person.alias, score: scoreFor(person.uid) }));
+	/** Ranking acumulado con posiciones de competencia: lo usan la pantalla y el CSV final. */
+	function cumulativeRanking() {
+		return buildCumulativeRanking({ archives: cumulativeArchives(), roster: snapshot?.roster ?? [] });
+	}
+
+	function showCumulative() {
+		if (disposed || terminal) return;
+		const ranking = cumulativeRanking();
+		view.roundRanking(ranking);
+		if (role !== "player") return;
+		const uid = client?.uid?.();
+		const mine = ranking.find((row) => row.uid === uid);
+		const own = roundSnapshot && ownReceipt ? client.roundScore(roundSnapshot, ownReceipt) : null;
+		const current = own?.ok ? ` · en esta ronda: ${own.score}` : "";
+		view.roundAccumulated(mine
+			? `Tu acumulado: ${mine.score} puntos · puesto ${mine.position} de ${ranking.length}${current}`
+			: `Tu acumulado: 0 puntos${current}`);
+	}
+
+	/** Palabras del tablero aprobado que todavía no se anunciaron (y cuáles sí). */
+	async function refreshWords() {
+		if (role !== "admin" || disposed || terminal || !room) return;
+		try {
+			const words = await client.listRoundWords(room.roomId);
+			if (!disposed && !terminal) view.roundWords(words);
+		} catch (error) {
+			reportError(error);
+		}
 	}
 
 	function links(code) {
@@ -248,7 +299,7 @@ export function renderLobbyScreen({ role, params, setup }) {
 		view.showRoom({ code, member, ...urls });
 		stops.add(client.subscribeLobby(roomId, (state) => {
 			if (disposed || terminal) return;
-			snapshot = state; view.draw(state, client.uid()); showScores();
+			snapshot = state; view.draw(state, client.uid()); showScores(); showCumulative();
 			if (state.status === "GAME_CANCELLED") {
 				if (role !== "admin") block("El administrador cerró la sala.");
 				else view.say("El administrador cerró la sala.");
@@ -259,28 +310,38 @@ export function renderLobbyScreen({ role, params, setup }) {
 			}, Math.max(0, state.expiresAt - Date.now()));
 		}, reportError));
 		stops.add(client.subscribeServerOffset((value) => { serverOffset = value; }, reportError));
+		// Ranking parcial entre rondas: lo leen el anfitrión, los jugadores y la pantalla (S13).
+		stops.add(client.subscribeRoundArchives(roomId, (value) => {
+			archives = value ?? {};
+			showCumulative();
+		}, reportError));
 		stops.add(client.subscribeRound(roomId, (value) => {
-			if (disposed || terminal || !value) return;
-			roundSnapshot = value;
-			view.drawRound(value);
+			if (disposed || terminal) return;
+			roundSnapshot = value ?? null;
+			if (!roundSnapshot) {
+				// La ronda terminó y se archivó: no hay ronda viva y todos ven el acumulado.
+				clearInterval(roundTimer); roundTimer = undefined;
+				view.roundBetween();
+				showCumulative();
+				return;
+			}
+			view.drawRound(roundSnapshot);
 			view.tickRound(Date.now() + serverOffset);
-			showScores(); showOwnScore();
+			showScores(); showOwnScore(); showCumulative();
 			if (!roundTimer) roundTimer = setInterval(() => {
 				if (!disposed && !terminal) view.tickRound(Date.now() + serverOffset);
 			}, 1_000);
 		}, reportError));
 		if (role === "admin") {
-			void client.listRoundWords(roomId).then((words) => {
-				if (!disposed && !terminal) view.roundWords(words);
-			}).catch(reportError);
+			void refreshWords();
 			stops.add(client.subscribeRoundReceipts(roomId, (value) => {
-				receipts = value; showScores();
+				receipts = value ?? {}; showScores(); showCumulative();
 			}, reportError));
 		}
 		if (role === "player") {
 			stops.add(client.subscribeOwnReceipt(roomId, (receipt) => {
-				ownReceipt = receipt;
-				showOwnScore();
+				ownReceipt = receipt ?? null;
+				showOwnScore(); showCumulative();
 			}, reportError));
 			const checkBan = () => {
 				if (disposed || terminal) return;

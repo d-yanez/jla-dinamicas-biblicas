@@ -278,6 +278,48 @@ try {
 		}
 		await ana.page.setViewportSize({ width: 390, height: 844 });
 	});
+	let totalScore;
+	await step("segunda palabra: ranking parcial entre rondas y acumulado del jugador", async () => {
+		const firstRoundScore = Number((await admin.locator("[data-round-scores]").innerText()).match(/([0-9]+) puntos/u)[1]);
+		// El anfitrión cierra la ronda en curso y archiva la palabra jugada (S13).
+		await admin.getByRole("button", { name: "Terminar la ronda ahora", exact: true }).click();
+		await admin.getByRole("button", { name: "Siguiente palabra", exact: true }).click();
+		await admin.locator("[data-round-progress]").filter({ hasText: "Palabra 2 de 10" }).waitFor();
+		assert.equal(await admin.locator("#round-word option").allInnerTexts().then((texts) => texts.includes(Object.values(expectedBoard.placements)[0].normalized)), false, "la palabra jugada ya no se ofrece");
+		assert.equal(await host.get(`rooms/${roomId}/round/public`), null, "la ronda archivada ya no vive en la sala");
+		assert.equal(Object.keys(await host.get(`rooms/${roomId}/rounds`)).length, 1, "la primera ronda quedó archivada");
+
+		// Ranking parcial en la pantalla pública y acumulado propio en el teléfono.
+		await projector.page.locator("[data-round-ranking]").filter({ hasText: "Ana" }).waitFor();
+		assert.match(await projector.page.locator("[data-round-ranking]").innerText(), /^1\. Ana · [0-9]+ puntos$/mu);
+		await ana.page.locator("[data-round-accumulated]").filter({ hasText: `Tu acumulado: ${firstRoundScore} puntos` }).waitFor();
+		await ana.page.locator("[data-round-status]").filter({ hasText: "Esperando la próxima palabra" }).waitFor();
+
+		// Segunda palabra del tablero aprobado, con la misma duración editable.
+		const second = Object.values(expectedBoard.placements)[1];
+		const direction = (await import("../src/core/sopa.js")).directionById(second.direction);
+		const end = { row: second.start.row + direction.dr * (second.normalized.length - 1), col: second.start.col + direction.dc * (second.normalized.length - 1) };
+		await admin.locator("#round-word").selectOption(second.wordId);
+		await admin.getByRole("button", { name: "Iniciar ronda" }).click();
+		await ana.page.locator("[data-round-target]").filter({ hasText: second.normalized }).waitFor();
+		assert.equal((await host.get(`rooms/${roomId}/round/public`)).target, second.normalized);
+		await new Promise((done) => setTimeout(done, 1_100)); // Enfriamiento por identidad del servidor.
+		await ana.page.locator(`[data-round-cell="${second.start.row * 20 + second.start.col}"]`).click();
+		await ana.page.locator(`[data-round-cell="${end.row * 20 + end.col}"]`).click();
+		await ana.page.locator("[data-round-feedback]").filter({ hasText: /puntos/u }).waitFor();
+		await admin.locator("[data-round-scores]").filter({ hasText: "Ana:" }).waitFor();
+
+		// Se archiva también la segunda palabra: el acumulado ya es el total de la partida.
+		await admin.getByRole("button", { name: "Terminar la ronda ahora", exact: true }).click();
+		await admin.getByRole("button", { name: "Siguiente palabra", exact: true }).click();
+		await admin.locator("[data-round-progress]").filter({ hasText: "Palabra 3 de 10" }).waitFor();
+		assert.equal(Object.keys(await host.get(`rooms/${roomId}/rounds`)).length, 2, "las dos rondas quedaron archivadas");
+		await ana.page.locator("[data-round-accumulated]").filter({ hasText: "Tu acumulado" }).waitFor();
+		totalScore = Number((await ana.page.locator("[data-round-accumulated]").innerText()).match(/Tu acumulado: ([0-9]+) puntos/u)[1]);
+		assert.ok(totalScore > firstRoundScore, `el acumulado crece con la segunda palabra (${firstRoundScore} → ${totalScore})`);
+		assert.match(await projector.page.locator("[data-round-ranking]").innerText(), new RegExp(`1\\. Ana · ${totalScore} puntos`, "u"));
+		await ana.page.screenshot({ path: "/tmp/jla-live-round-player-acumulado.png", fullPage: true });
+	});
 	await step("expulsión libera cupo y no cambia la identidad expulsada al recargar", async () => {
 		const uid = await publicPlayerUid(bruno.page);
 		await admin.getByRole("button", { name: "Expulsar a Bruno", exact: true }).click();
@@ -302,6 +344,7 @@ try {
 		const rows = csv.slice(1).split("\r\n");
 		assert.equal(rows[0], "posicion,alias,puntaje");
 		assert.match(rows[1], /^1,Ana,[0-9]+$/u, "el ranking final baja con el puntaje del servidor");
+		assert.equal(rows[1], `1,Ana,${totalScore}`, "el CSV lleva el acumulado de las dos rondas");
 
 		// Recién después de la confirmación se borra la partida entera.
 		await ana.page.getByRole("alert").filter({ hasText: "La partida terminó" }).waitFor();

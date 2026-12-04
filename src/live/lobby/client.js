@@ -14,7 +14,7 @@
 import { createId } from "../../core/ids.js";
 import { validateAvatar, validateCode, validateJoinInput, validateTitle } from "./alias.js";
 import { prepareBoardArtifact } from "./board.js";
-import { prepareRound, scoreReceipt, selectionKey } from "../round/model.js";
+import { prepareRound, scoreReceipt, selectionKey, nextRoundIndex } from "../round/model.js";
 import { createCodeCandidates } from "./codes.js";
 import { assertLiveConfig, resolveLiveMode } from "./config.js";
 import { LIVE_ERROR, LiveError, isPermissionDenied, toLiveError } from "./errors.js";
@@ -23,6 +23,7 @@ import {
 	CODE_COLLISION_RETRIES,
 	CODE_ATTEMPT_VALID_MS,
 	HOST_ROOM_SWEEP_LIMIT,
+	MAX_ROUNDS_PER_ROOM,
 	PRESENCE_CONNECTION_IDS,
 	ROOM_STATUS,
 	SEAT_CAPACITY,
@@ -41,6 +42,10 @@ import {
 	roomMetaPath,
 	roomPath,
 	boardPath,
+	roundPublicPath,
+	roundReceiptsPath,
+	roundsPath,
+	usedWordsPath,
 	SERVER_TIMESTAMP,
 	seatsPath,
 	viewerPath,
@@ -67,6 +72,9 @@ import {
 	buildReleaseViewerUpdate,
 	buildRoomCreateUpdate,
 	buildRoomDeleteUpdate,
+	buildRoundArchiveUpdate,
+	buildRoundCloseUpdate,
+	buildRoundOpenUpdate,
 	buildStaleCodeAttemptDeleteUpdate,
 	buildViewerUpdate,
 } from "./updates.js";
@@ -583,7 +591,11 @@ export async function createLiveClient(options = {}) {
 		};
 	}
 
-	/** One immutable round on the already-approved private board. The server owns start time. */
+	/**
+	 * Rondas seguidas (S13): una palabra del tablero aprobado por ronda, hasta
+	 * `MAX_ROUNDS_PER_ROOM`, sin repetir palabra, y siempre después de cerrar la anterior.
+	 * El servidor repite el tope, la palabra única y el cierre en sus reglas.
+	 */
 	async function startRound(roomId, { wordId, durationMs } = {}) {
 		const uid = requireSession();
 		if (role !== "admin" || !(await isAllowlisted())) {
@@ -596,24 +608,83 @@ export async function createLiveClient(options = {}) {
 		const board = await guarded(() => readPath(boardPath(roomId)), LIVE_ERROR.permissionDenied, "No se pudo leer el tablero privado.");
 		const prepared = prepareRound({ board, wordId, durationMs });
 		if (!prepared.ok) throw new LiveError(LIVE_ERROR.noApprovedBoard, prepared.error);
-		const base = `${roomPath(roomId)}/round`;
-		const existing = await readPath(`${base}/public`);
-		if (existing) throw new LiveError(LIVE_ERROR.permissionDenied, "La ronda ya fue iniciada; no se puede reiniciar ni cambiar el objetivo.");
+		const [current, archives, usedWords] = await Promise.all([
+			readPath(roundPublicPath(roomId)).catch(() => null),
+			readPath(roundsPath(roomId)).catch(() => null),
+			readPath(usedWordsPath(roomId)).catch(() => null),
+		]);
+		if (current) {
+			throw new LiveError(LIVE_ERROR.roundStillOpen, "La ronda anterior sigue abierta: esperá a que termine o usá «Terminar la ronda ahora» antes de anunciar otra palabra.");
+		}
+		if (nextRoundIndex(archives) === null) {
+			throw new LiveError(LIVE_ERROR.roundsExhausted, `Esta sala ya jugó sus ${MAX_ROUNDS_PER_ROOM} palabras. Terminá la partida y descargá el ranking.`);
+		}
+		if (usedWords?.[prepared.public.target] === true) {
+			throw new LiveError(LIVE_ERROR.wordAlreadyUsed, `La palabra ${prepared.public.target} ya se anunció en esta sala. Elegí otra del tablero aprobado.`);
+		}
 		if (!meta.locked) await setLocked(roomId, true);
-		await guarded(() => writeUpdate({
-			...Object.fromEntries(Object.entries(prepared.public).map(([field, value]) => [`${base}/public/${field}`, value])),
-			[`${base}/public/openedAt`]: SERVER_TIMESTAMP,
-			[`${base}/private/answer0`]: prepared.private.answerKeys[0],
-			[`${base}/private/answer1`]: prepared.private.answerKeys.at(-1),
-		}), LIVE_ERROR.permissionDenied, "No se pudo iniciar la ronda. La sala permanece bloqueada; comprobá su estado antes de intentar otra vez.");
-		return readPath(`${base}/public`);
+		await guarded(() => writeUpdate(buildRoundOpenUpdate({ roomId, round: prepared })), LIVE_ERROR.permissionDenied, "No se pudo iniciar la ronda. La sala permanece bloqueada; comprobá su estado antes de intentar otra vez.");
+		return readPath(roundPublicPath(roomId));
 	}
 
 	async function listRoundWords(roomId) {
 		requireSession();
 		if (role !== "admin") throw new LiveError(LIVE_ERROR.notHost, "Sólo el administrador puede elegir la palabra.");
-		const board = await guarded(() => readPath(boardPath(roomId)), LIVE_ERROR.permissionDenied, "No se pudo leer el tablero.");
-		return Object.values(board?.placements ?? {}).map(({ wordId, normalized }) => ({ wordId, text: normalized }));
+		const [board, usedWords] = await Promise.all([
+			guarded(() => readPath(boardPath(roomId)), LIVE_ERROR.permissionDenied, "No se pudo leer el tablero."),
+			readPath(usedWordsPath(roomId)).catch(() => null),
+		]);
+		return Object.values(board?.placements ?? {}).map(({ wordId, normalized }) => ({
+			wordId,
+			text: normalized,
+			used: usedWords?.[normalized] === true,
+		}));
+	}
+
+	/** Cierre adelantado del anfitrión: la ronda termina ya y no admite más comprobantes. */
+	async function closeRound(roomId) {
+		requireSession();
+		if (role !== "admin") throw new LiveError(LIVE_ERROR.notHost, "Sólo el administrador puede cerrar la ronda.");
+		const round = await guarded(() => readPath(roundPublicPath(roomId)), LIVE_ERROR.permissionDenied, "No se pudo leer la ronda.");
+		if (!round || typeof round.openedAt !== "number") throw new LiveError(LIVE_ERROR.noRound, "No hay una ronda abierta para cerrar.");
+		if (typeof round.closedAt === "number") return { roomId, closedAt: round.closedAt };
+		await guarded(() => writeUpdate(buildRoundCloseUpdate({ roomId })), LIVE_ERROR.permissionDenied, "No se pudo cerrar la ronda.");
+		const closed = await readPath(roundPublicPath(roomId));
+		return { roomId, closedAt: closed?.closedAt ?? Date.now() };
+	}
+
+	/**
+	 * Archiva la ronda que ya terminó: copia al ranking acumulado lo que el servidor validó y
+	 * borra la ronda viva en una sola escritura. El servidor exige que la ronda haya terminado
+	 * (reloj del servidor) o que el anfitrión la haya cerrado, así que adelantarse se rechaza.
+	 */
+	async function archiveRound(roomId) {
+		requireSession();
+		if (role !== "admin") throw new LiveError(LIVE_ERROR.notHost, "Sólo el administrador puede archivar la ronda.");
+		const round = await guarded(() => readPath(roundPublicPath(roomId)), LIVE_ERROR.permissionDenied, "No se pudo leer la ronda.");
+		if (!round || typeof round.openedAt !== "number") throw new LiveError(LIVE_ERROR.noRound, "No hay una ronda terminada para archivar.");
+		const [archives, receipts] = await Promise.all([
+			readPath(roundsPath(roomId)).catch(() => null),
+			readPath(roundReceiptsPath(roomId)).catch(() => null),
+		]);
+		const index = nextRoundIndex(archives);
+		if (index === null) {
+			throw new LiveError(LIVE_ERROR.roundsExhausted, `Esta sala ya archivó sus ${MAX_ROUNDS_PER_ROOM} rondas. Terminá la partida y descargá el ranking.`);
+		}
+		try {
+			await writeUpdate(buildRoundArchiveUpdate({ roomId, index, round, receipts }));
+		} catch (error) {
+			if (!isPermissionDenied(error)) throw toLiveError(error, LIVE_ERROR.unavailable, "No se pudo archivar la ronda.");
+			throw new LiveError(LIVE_ERROR.roundStillOpen, "La ronda sigue en curso o ya fue archivada. Comprobá el estado antes de reintentar.", { cause: error });
+		}
+		return { roomId, index, receipts: Object.keys(receipts ?? {}).length };
+	}
+
+	/** Siguiente palabra: archiva la ronda terminada y abre la próxima en dos escrituras. */
+	async function advanceRound(roomId, { wordId, durationMs } = {}) {
+		const archived = await archiveRound(roomId);
+		const round = await startRound(roomId, { wordId, durationMs });
+		return { ...archived, round };
 	}
 
 	/** A rejected guess never writes data. The rule compares the private key and server now. */
@@ -623,8 +694,7 @@ export async function createLiveClient(options = {}) {
 		const answerKey = selectionKey(start, end);
 		if (!answerKey) throw new LiveError(LIVE_ERROR.permissionDenied, "Elegí una línea recta dentro del tablero.");
 		const base = `${roomPath(roomId)}/round`;
-		const receiptPath = `${base}/receipts/${uid}`;
-		const already = await guarded(() => readPath(receiptPath), LIVE_ERROR.permissionDenied, "No se pudo comprobar tu respuesta anterior.");
+		const receiptPath = `${base}/receipts/${uid}`;		const already = await guarded(() => readPath(receiptPath), LIVE_ERROR.permissionDenied, "No se pudo comprobar tu respuesta anterior.");
 		if (already) return { accepted: true, receipt: already, alreadyCredited: true };
 		try {
 			await writeUpdate({
@@ -649,8 +719,8 @@ export async function createLiveClient(options = {}) {
 			if (!isPermissionDenied(error)) throw toLiveError(error, LIVE_ERROR.unavailable, "No se pudo enviar la respuesta.");
 			const reconciled = await guarded(() => readPath(receiptPath), LIVE_ERROR.permissionDenied, "No se pudo comprobar si tu respuesta llegó.");
 			if (reconciled) return { accepted: true, receipt: reconciled, alreadyCredited: true };
-			const round = await guarded(() => readPath(`${base}/public`), LIVE_ERROR.permissionDenied, "No se pudo comprobar la ronda.");
-			if (!round || Date.now() >= round.openedAt + round.durationMs) return { accepted: false, reason: "La ronda terminó." };
+			const round = await guarded(() => readPath(roundPublicPath(roomId)), LIVE_ERROR.permissionDenied, "No se pudo comprobar la ronda.");
+			if (!round || typeof round.closedAt === "number" || Date.now() >= round.openedAt + round.durationMs) return { accepted: false, reason: "La ronda terminó." };
 			return { accepted: false, reason: "No coincide con la palabra anunciada. Probá de nuevo." };
 		}
 		const receipt = await guarded(() => readPath(receiptPath), LIVE_ERROR.permissionDenied, "La respuesta llegó, pero no se pudo leer su comprobante.");
@@ -659,7 +729,16 @@ export async function createLiveClient(options = {}) {
 
 	function subscribeRound(roomId, onValue, onError) {
 		requireSession();
-		return subscribePath(`${roomPath(roomId)}/round/public`, onValue, onError);
+		return subscribePath(roundPublicPath(roomId), onValue, onError);
+	}
+
+	/**
+	 * Ranking acumulado visible para anfitrión, jugadores y pantalla pública: rondas ya jugadas
+	 * con la marca de recepción del servidor de cada jugador (nunca soluciones).
+	 */
+	function subscribeRoundArchives(roomId, onValue, onError) {
+		requireSession();
+		return subscribePath(roundsPath(roomId), onValue, onError);
 	}
 
 	function subscribeServerOffset(onValue, onError) {
@@ -669,13 +748,13 @@ export async function createLiveClient(options = {}) {
 
 	function subscribeOwnReceipt(roomId, onValue, onError) {
 		const uid = requireSession();
-		return subscribePath(`${roomPath(roomId)}/round/receipts/${uid}`, onValue, onError);
+		return subscribePath(`${roundReceiptsPath(roomId)}/${uid}`, onValue, onError);
 	}
 
 	function subscribeRoundReceipts(roomId, onValue, onError) {
 		requireSession();
 		if (role !== "admin") throw new LiveError(LIVE_ERROR.notHost, "Sólo el administrador puede ver el puntaje de la sala.");
-		return subscribePath(`${roomPath(roomId)}/round/receipts`, onValue, onError);
+		return subscribePath(roundReceiptsPath(roomId), onValue, onError);
 	}
 
 	function roundScore(round, receipt) { return scoreReceipt(round, receipt?.receivedAt); }
@@ -928,8 +1007,12 @@ export async function createLiveClient(options = {}) {
 		registerPresence,
 		startRound,
 		listRoundWords,
+		closeRound,
+		archiveRound,
+		advanceRound,
 		submitAnswer,
 		subscribeRound,
+		subscribeRoundArchives,
 		subscribeServerOffset,
 		subscribeOwnReceipt,
 		subscribeRoundReceipts,
