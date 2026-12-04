@@ -218,7 +218,7 @@ try {
 	await step("pantalla pública muestra el roster, sin PIN, soluciones ni acciones de anfitrión", async () => {
 		await projector.page.goto(projectorUrl);
 		await projector.page.getByText("2/30 participantes · 2 conectados", { exact: true }).waitFor();
-		assert.equal(await projector.page.locator("[data-action=lock],[data-action=kick],[data-action=end],[data-action=release],[data-action=create],[data-action=authenticate]").count(), 0);
+		assert.equal(await projector.page.locator("[data-action=lock],[data-action=kick],[data-action=release],[data-action=create],[data-action=authenticate],[data-action=finish],[data-action=delete-game]").count(), 0);
 		assert.equal((await projector.page.locator("body").innerText()).includes("PRIVADAPRUEB"), false);
 		await projector.page.screenshot({ path: "/tmp/jla-live-lobby-projector.png", fullPage: true });
 		await admin.screenshot({ path: "/tmp/jla-live-lobby-admin.png", fullPage: true });
@@ -578,26 +578,79 @@ try {
 		await bruno.page.getByText("¡Gracias por tu participación!", { exact: true }).waitFor();
 		assert.equal(await bruno.page.locator('a[href^="#/"]').count(), 0, "la identidad expulsada no recibe enlaces de navegación");
 	});
-	await step("fin de partida: descarga el ranking y después borra sala, código e índice", async () => {
+	await step("fin de partida: finaliza con ronda viva, muestra el podio y borra sin descarga", async () => {
 		// Ana vuelve a su lugar para comprobar el estado final del participante.
 		await ana.page.goto(joinUrl);
 		await ana.page.getByText("Volviste a tu lugar con la misma identidad y alias.", { exact: true }).waitFor();
 		await admin.getByText("1/30 participantes · 1 conectados", { exact: true }).waitFor();
 
-		const downloadPromise = admin.waitForEvent("download");
-		await admin.getByRole("button", { name: "Terminar y borrar la partida", exact: true }).click();
-		const download = await downloadPromise;
-		assert.match(download.suggestedFilename(), /^jla-live-ranking-[0-9]{6}\.csv$/u);
-		const csv = await readFile(await download.path(), "utf8");
-		assert.equal(csv.startsWith("\uFEFF"), true, "el CSV lleva BOM para Excel");
-		const rows = csv.slice(1).split("\r\n");
-		assert.equal(rows[0], "posicion,alias,puntaje");
-		assert.match(rows[1], /^1,Ana,[0-9]+$/u, "el ranking final baja con el puntaje del servidor");
-		assert.equal(rows[1], `1,Ana,${totalScore}`, "el CSV lleva el acumulado de las dos rondas");
+		// S25: se finaliza a mitad de ronda. La ronda viva se cierra con el reloj del servidor y se
+		// archiva con los aciertos ya acreditados; recién entonces la sala pasa a FINISHED.
+		const fourth = Object.values(expectedBoard.placements)[3];
+		const direction = (await import("../src/core/sopa.js")).directionById(fourth.direction);
+		const end = { row: fourth.start.row + direction.dr * (fourth.normalized.length - 1), col: fourth.start.col + direction.dc * (fourth.normalized.length - 1) };
+		await admin.locator("#round-word").selectOption(fourth.wordId);
+		await admin.locator("#round-duration").fill("60");
+		await admin.getByRole("button", { name: "Iniciar ronda" }).click();
+		await ana.page.locator("[data-round-target]").filter({ hasText: fourth.normalized }).waitFor();
+		await new Promise((done) => setTimeout(done, 1_100)); // Enfriamiento por identidad del servidor.
+		await ana.page.locator(`[data-round-cell="${fourth.start.row * 12 + fourth.start.col}"]`).click();
+		await ana.page.locator(`[data-round-cell="${end.row * 12 + end.col}"]`).click();
+		await ana.page.locator("[data-round-feedback]").filter({ hasText: /puntos/u }).waitFor();
+		const livePoints = Number((await ana.page.locator("[data-round-feedback]").innerText()).match(/\+\s?([0-9]+)/u)[1]);
+		const finalTotal = totalScore + livePoints;
+		const esCl = (value) => new Intl.NumberFormat("es-CL").format(value);
 
-		// Recién después de la confirmación se borra la partida entera.
-		await ana.page.getByRole("alert").filter({ hasText: "La partida terminó" }).waitFor();
+		// S25: ya no hay descarga de CSV. El botón nuevo finaliza y muestra los resultados.
+		let downloads = 0;
+		const countDownload = () => { downloads += 1; };
+		admin.on("download", countDownload);
+		await admin.getByRole("button", { name: "Finalizar juego", exact: true }).click();
+		await admin.getByRole("heading", { name: "Resultados finales", exact: true }).waitFor();
+		assert.equal(await fixtures.ownerGet(`rooms/${roomId}/meta/status`), "FINISHED", "la sala queda finalizada");
+		assert.equal(await fixtures.ownerGet(`rooms/${roomId}/meta/locked`), true, "finalizada y bloqueada en una sola escritura");
+		assert.equal(await fixtures.ownerGet(`rooms/${roomId}/round`), null, "la ronda viva se cerró y archivó antes de finalizar");
+		assert.equal(Object.keys(await fixtures.ownerGet(`rooms/${roomId}/rounds`)).length, 4, "la ronda en curso cuenta en el archivo");
+		assert.equal(await admin.getByRole("button", { name: "Borrar partida", exact: true }).isVisible(), true);
+
+		// El podio del proyector trae a Ana con su total; el teléfono ve su puesto y su puntaje.
+		await projector.page.locator("[data-live-podium]").filter({ hasText: "Ana" }).waitFor();
+		await projector.page.locator("[data-live-podium]").filter({ hasText: esCl(finalTotal) }).waitFor();
+		assert.match(await projector.page.locator("[data-live-podium]").innerText(), /🥇/u, "el podio muestra la medalla del primer puesto");
+		assert.match(await projector.page.locator("[data-live-results]").innerText(), new RegExp(`1\\. Ana · ${esCl(finalTotal)} puntos`, "u"));
+		await ana.page.getByText("¡Gracias por tu participación!", { exact: true }).waitFor();
+		assert.equal(await ana.page.locator("[data-live-final-score]").innerText(), `Quedaste 1º de 1 · ${esCl(finalTotal)} puntos`);
+		// S16/S25: los resultados no dejan nada vivo en el DOM y la pantalla pública no recibe
+		// ninguna acción del anfitrión.
+		assert.equal(await projector.page.locator("[data-action=finish],[data-action=delete-game]").count(), 0, "la pantalla pública no recibe acciones del anfitrión");
+		assert.equal(await admin.getByRole("button", { name: "Finalizar juego", exact: true }).count(), 0, "en los resultados ya no se vuelve a finalizar");
+		assert.equal(await projector.page.locator("[data-round-cell]").count(), 0, "sin grilla en los resultados");
+		assert.equal(await projector.page.locator("[data-round-target]").count(), 0, "sin palabra anunciada en los resultados");
+		assert.equal(await projector.page.locator("[data-round-timer]").count(), 0, "sin reloj en los resultados");
+		assert.equal(await projector.page.locator("[data-round-flame]").count(), 0, "sin fuego en los resultados");
+		assert.equal(await projector.page.locator("[data-live-code]").count(), 0, "sin código de sala en los resultados");
+		assert.equal(await projector.page.locator("[data-live-qr]").count(), 0, "sin QR en los resultados");
+		await projector.page.screenshot({ path: "/tmp/jla-live-results-projector-1280x800.png", fullPage: true });
+		await ana.page.screenshot({ path: "/tmp/jla-live-results-player-390x844.png", fullPage: true });
+		await admin.screenshot({ path: "/tmp/jla-live-results-admin.png", fullPage: true });
+		assert.equal(await admin.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), true, "los resultados del anfitrión no desbordan");
+
+		// Un anfitrión que vuelve con el código de una sala finalizada ve los resultados y el
+		// borrado, nunca una sala en vivo (S25).
+		const reenter = await newPage();
+		await reenter.page.goto(`${origin}/#/juego/sopa/admin?modo=emulador&sala=${code}`);
+		await reenter.page.getByRole("button", { name: "Entrar como administrador de prueba" }).click();
+		await reenter.page.getByRole("heading", { name: "Resultados finales", exact: true }).waitFor();
+		assert.equal(await reenter.page.getByRole("button", { name: "Borrar partida", exact: true }).isVisible(), true);
+		assert.equal(await reenter.page.locator("[data-round-cell]").count(), 0, "la sala finalizada no vuelve a mostrar la grilla");
+		await reenter.context.close();
+
+		// «Borrar partida» borra sala, código e índice directamente, sin descarga previa.
+		await admin.getByRole("button", { name: "Borrar partida", exact: true }).click();
+		await admin.getByRole("alert").filter({ hasText: "La partida se borró" }).waitFor();
 		await projector.page.getByRole("alert").filter({ hasText: "La partida terminó" }).waitFor();
+		assert.equal(downloads, 0, "S25: nunca se descarga el ranking");
+		admin.off("download", countDownload);
 		// S16: jugador y pantalla ven un final sin «Volver al inicio», sin acceso a los juegos y
 		// sin restos de la partida: la grilla, la palabra, el reloj, el ranking, el código y el QR
 		// se quitan del DOM, no se tapan.
@@ -616,7 +669,7 @@ try {
 			assert.equal(await page.locator("[data-live-qr]").count(), 0, "el QR no queda en el DOM");
 			assert.equal(await page.locator("[data-music]").count(), 0, "los controles de la partida se retiran");
 		}
-		assert.match(await ana.page.locator("[data-live-final-score]").innerText(), new RegExp(`^Tu puntaje final: ${totalScore} puntos · puesto [0-9]+ de [0-9]+$`, "u"));
+		assert.match(await ana.page.locator("[data-live-final-score]").innerText(), new RegExp(`^Quedaste 1º de 1 · ${esCl(finalTotal)} puntos$`, "u"));
 		await ana.page.screenshot({ path: "/tmp/jla-live-final-player.png", fullPage: true });
 		await projector.page.screenshot({ path: "/tmp/jla-live-final-projector.png", fullPage: true });
 		assert.equal(await admin.getByRole("link", { name: "Volver al inicio" }).isVisible(), true, "el anfitrión conserva su salida al inicio");

@@ -69,6 +69,7 @@ import {
 import {
 	buildCloseUpdate,
 	buildCodeAttemptUpdate,
+	buildFinishUpdate,
 	buildHintUpdate,
 	buildHostBoardUpdate,
 	buildJoinUpdate,
@@ -141,6 +142,7 @@ export function buildDemoGoogleIdToken({ subject, apiKey }) {
 
 function blockError(reason) {
 	if (reason === "locked") return new LiveError(LIVE_ERROR.roomLocked, "La sala está bloqueada: el administrador no acepta jugadores nuevos.");
+	if (reason === "finished") return new LiveError(LIVE_ERROR.roomClosed, "El juego terminó. Gracias por participar.");
 	if (reason === "cancelled") return new LiveError(LIVE_ERROR.roomClosed, "La sala está cerrada.");
 	if (reason === "expired") return new LiveError(LIVE_ERROR.roomExpired, "La sala venció (dura 24 horas).");
 	return new LiveError(LIVE_ERROR.codeNotFound, "No encontramos esa sala.");
@@ -595,6 +597,7 @@ export async function createLiveClient(options = {}) {
 		const uid = requireSession();
 		const found = await lookupCode(code);
 		const now = Date.now();
+		if (found.meta?.status === ROOM_STATUS.finished) throw blockError("finished");
 		if (found.meta?.status !== ROOM_STATUS.lobby) throw blockError("cancelled");
 		if (joinBlockReason(found.meta, now) === "expired") throw blockError("expired");
 		// Reingreso de la misma pantalla: no vuelve a reservar cupo.
@@ -911,6 +914,18 @@ export async function createLiveClient(options = {}) {
 	}
 
 	/**
+	 * Fin del juego (S25): el anfitrión dueño pasa la sala a `FINISHED` con una sola escritura.
+	 * El servidor repite la autorización (Google + lista blanca + dueño) y además exige que no
+	 * haya ronda viva: la ronda en curso se cierra y se archiva antes.
+	 */
+	async function finishGame(roomId) {
+		requireSession();
+		if (role !== "admin") throw new LiveError(LIVE_ERROR.notHost, "Sólo el administrador autorizado puede finalizar el juego.");
+		await guarded(() => writeUpdate(buildFinishUpdate({ roomId })), LIVE_ERROR.permissionDenied, "No se pudo finalizar el juego.");
+		return { roomId, status: ROOM_STATUS.finished };
+	}
+
+	/**
 	 * Fin de partida (S12): una sola escritura borra sala, código e índice del anfitrión. El
 	 * servidor sólo acepta el borrado entero por el anfitrión dueño. Si la sala ya no existe
 	 * (segundo intento, u otra pestaña la borró) no falla: sólo limpia lo que quede.
@@ -1165,6 +1180,7 @@ export async function createLiveClient(options = {}) {
 		roundScore,
 		setLocked,
 		close,
+		finishGame,
 		deleteRoom,
 		releaseViewers,
 		clearStaleCodeAttempt,

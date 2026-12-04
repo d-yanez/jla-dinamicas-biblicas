@@ -21,10 +21,13 @@ export function isRoomExpired(meta, nowMs) {
 
 /**
  * Por qué no se puede entrar como jugador nuevo. `reconnect` es distinto: un miembro
- * existente puede volver con la sala bloqueada, pero no con la sala cerrada o vencida.
+ * existente puede volver con la sala bloqueada, pero no con la sala cerrada, finalizada o
+ * vencida.
  */
 export function joinBlockReason(meta, nowMs) {
 	if (!meta || typeof meta !== "object") return "missing";
+	// S25: el juego terminó. Tiene su propio motivo para que el mensaje no diga «cerrada».
+	if (meta.status === ROOM_STATUS.finished) return "finished";
 	if (meta.status !== ROOM_STATUS.lobby) return "cancelled";
 	if (isRoomExpired(meta, nowMs)) return "expired";
 	if (meta.locked === true) return "locked";
@@ -34,6 +37,7 @@ export function joinBlockReason(meta, nowMs) {
 /** La reconexión sólo exige una sala viva; el bloqueo no expulsa a quien ya está dentro. */
 export function reconnectBlockReason(meta, nowMs) {
 	if (!meta || typeof meta !== "object") return "missing";
+	if (meta.status === ROOM_STATUS.finished) return "finished";
 	if (meta.status !== ROOM_STATUS.lobby) return "cancelled";
 	if (isRoomExpired(meta, nowMs)) return "expired";
 	return null;

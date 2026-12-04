@@ -1,6 +1,6 @@
 // Lobby presentation only. Untrusted aliases and messages are always text nodes.
 import { el } from "./dom.js";
-import { AVATAR_IDS, lobbyCopy } from "../live/lobby/index.js";
+import { AVATAR_IDS, ROOM_STATUS, formatScore, lobbyCopy } from "../live/lobby/index.js";
 import {
 	MUSIC_DEFAULT_VOLUME,
 	initialMusicState,
@@ -18,19 +18,8 @@ const AVATARS = {
 	olive: ["🫒", "Olivo"], anchor: ["⚓", "Ancla"], light: ["💡", "Luz"], heart: ["❤️", "Corazón"],
 };
 
-function saveCsv(filename, text) {
-	const blob = new Blob([text], { type: "text/csv;charset=utf-8" });
-	const url = URL.createObjectURL(blob);
-	const link = document.createElement("a");
-	link.href = url;
-	link.download = filename;
-	link.rel = "noopener";
-	link.style.display = "none";
-	document.body.append(link);
-	link.click();
-	link.remove();
-	setTimeout(() => URL.revokeObjectURL(url), 5_000);
-}
+/** Medallas del podio (S25): una por puesto, no por fila, así dos terceros comparten el bronce. */
+const MEDALS = { 1: "🥇", 2: "🥈", 3: "🥉" };
 
 /**
  * Música de fondo (S14): sólo en la pantalla pública y en el anfitrión, nunca en el teléfono
@@ -195,13 +184,30 @@ export function createLobbyView({ role, code = "", mode, actions, audioBase = ""
 	// S24: cambiar el tablero sólo vale antes de la primera ronda: la sala vacía se borra y se
 	// abre el configurador.
 	const changeBoard = admin ? el("button", { class: "btn btn--ghost", type: "button", "data-action": "change-board", onclick: () => actions.changeBoard() }, "Cambiar tablero") : null;
-	// S12: primero se descarga el ranking y recién después se borra la partida (dos pasos).
-	const end = admin ? el("button", { class: "btn btn--ghost", type: "button", "data-action": "end", onclick: () => actions.end() }, "Terminar y borrar la partida") : null;
+	// S25: finalizar el juego en cualquier momento (también con una ronda viva). Deja de valer
+	// con la sala cerrada; después de finalizar, la pantalla pasa a los resultados.
+	const finish = admin ? el("button", { class: "btn btn--ghost", type: "button", "data-action": "finish", onclick: () => actions.finishGame() }, "Finalizar juego") : null;
+	// S25: borrar la partida entera ya sin descarga de CSV, desde los resultados.
+	const deleteGame = admin ? el("button", { class: "btn btn--ghost", type: "button", "data-action": "delete-game", onclick: () => actions.deleteGame() }, "Borrar partida") : null;
 	const release = admin ? el("button", { class: "btn btn--ghost", type: "button", "data-action": "release", onclick: () => actions.release() }, "Liberar pantallas públicas") : null;
-	if (admin) people.append(el("div", { class: "form-actions" }, changeBoard, lock, release, end));
+	if (admin) people.append(el("div", { class: "form-actions" }, changeBoard, lock, release, finish));
 	root.append(room);
 	// T6b/S16: el jugador y la pantalla pública no reciben ninguna salida al resto del sitio.
-	if (admin) root.append(el("a", { class: "btn btn--ghost", href: "#/" }, "Volver al inicio"));
+	const backHome = admin ? el("a", { class: "btn btn--ghost", href: "#/" }, "Volver al inicio") : null;
+	if (backHome) root.append(backHome);
+	// S25: la pantalla de resultados reemplaza la sala entera (nada de grilla, palabra, reloj,
+	// fuego, QR ni código). El anfitrión conserva el borrado y su salida al inicio; la pantalla
+	// pública conserva la música.
+	const resultsPanel = el("section", { class: "panel live-lobby__results", "data-live-results-panel": "", "aria-labelledby": "live-results-title" },
+		el("h2", { class: "live-lobby__results-title", id: "live-results-title" }, "Resultados finales"),
+		el("ol", { class: "live-lobby__podium", "data-live-podium": "", "aria-label": "Podio de la partida" }),
+		el("h3", { class: "live-lobby__results-subtitle" }, "Ranking completo"),
+		el("ol", { class: "live-lobby__results-list", "data-live-results": "", "aria-label": "Ranking completo de la partida" }));
+	const podiumList = resultsPanel.querySelector("[data-live-podium]");
+	const resultsList = resultsPanel.querySelector("[data-live-results]");
+	if (admin) resultsPanel.append(el("div", { class: "form-actions" }, deleteGame));
+	if (backHome) resultsPanel.append(backHome);
+	let resultsShown = false;
 
 	function setBusy(value) {
 		busy = value;
@@ -215,8 +221,6 @@ export function createLobbyView({ role, code = "", mode, actions, audioBase = ""
 	}
 	return {
 		root, say, setBusy,
-		/** Descarga local del ranking: Blob + object URL, sin red ni servicios. */
-		downloadRanking(filename, text) { saveCsv(filename, text); },
 		roundWords: (words) => round.words(words),
 		drawRound: (value) => {
 			round.draw(value);
@@ -241,6 +245,29 @@ export function createLobbyView({ role, code = "", mode, actions, audioBase = ""
 		/** Selección equivocada: tono grave y suave, sin confeti ni vibración. */
 		roundWrong: (message) => round.wrong(message),
 		roundScores: (entries) => round.leaderboard(entries),
+		/**
+		 * Resultados finales (S25): el podio y el ranking completo reemplazan la sala entera, así
+		 * que no queda grilla, palabra, reloj, fuego, QR ni código en el DOM. El anfitrión
+		 * conserva «Borrar partida» y «Volver al inicio»; el jugador nunca llega acá (S16).
+		 */
+		results({ ranking = [], podium = [] } = {}) {
+			podiumList.replaceChildren(...podium.map((row) => el("li", {
+				class: "live-lobby__podium-row", "data-position": String(row.position),
+			},
+			el("span", { class: "live-lobby__podium-medal", "aria-hidden": "true" }, MEDALS[row.position] ?? ""),
+			el("span", { class: "live-lobby__glyph", "aria-hidden": "true" }, AVATARS[row.avatar]?.[0] ?? "👤"),
+			el("span", { class: "live-lobby__podium-name" }, row.alias || "Jugador"),
+			el("span", { class: "live-lobby__podium-points" }, `${formatScore(row.score)} puntos`))));
+			resultsList.replaceChildren(...ranking.map((row) => el("li", { class: "live-lobby__results-row", "data-position": String(row.position) },
+				`${row.position}. ${row.alias || "Jugador"} · ${formatScore(row.score)} ${row.score === 1 ? "punto" : "puntos"}`)));
+			if (!resultsShown) {
+				resultsShown = true;
+				round.dispose();
+				if (music) resultsPanel.append(music.root);
+				root.replaceChildren(resultsPanel);
+			}
+			setBusy(busy);
+		},
 		connected(value) { connection.textContent = value ? copy.connected : copy.reconnecting; },
 		adminReady(approved) {
 			login.hidden = true;
@@ -275,6 +302,10 @@ export function createLobbyView({ role, code = "", mode, actions, audioBase = ""
 			say(message, true); joinForm.hidden = true; createForm.hidden = true; if (login) login.hidden = true;
 			connection.textContent = "Esta sala no está disponible para esta sesión.";
 			roomStatus.textContent = "Sala no disponible";
+			// S25: en los resultados el aviso del estado vive fuera de la sala que ya no se ve; se
+			// mueve al panel para que la confirmación del borrado sea visible, y no se puede borrar
+			// dos veces con el mismo botón.
+			if (resultsShown) resultsPanel.prepend(status);
 			for (const button of root.querySelectorAll("button")) { button.dataset.ineligible = "true"; button.disabled = true; }
 		},
 		showRoom({ code: roomCode, joinUrl, projectorUrl, member }) {
@@ -296,15 +327,17 @@ export function createLobbyView({ role, code = "", mode, actions, audioBase = ""
 		draw(snapshot, uid) {
 			title.textContent = snapshot.title || "JLA Live · sala de espera";
 			count.textContent = `${snapshot.seatsTaken ?? 0}/30 participantes · ${snapshot.connectedCount ?? 0} conectados`;
-			const closed = snapshot.status === "GAME_CANCELLED";
+			const closed = snapshot.status === ROOM_STATUS.cancelled;
+			const finished = snapshot.status === ROOM_STATUS.finished;
 			if (closed) roomStatus.textContent = "Sala cerrada";
+			else if (finished) roomStatus.textContent = "Juego finalizado";
 			else if (snapshot.locked) roomStatus.textContent = "Ingreso bloqueado · quienes ya entraron pueden reconectarse";
 			else roomStatus.textContent = "Ingreso abierto · esperando a los participantes";
 			if (lock) {
 				if (roundStarted) lock.textContent = "Ingreso cerrado durante la ronda";
 				else lock.textContent = snapshot.locked ? "Permitir ingreso" : "Bloquear ingreso";
 				lock.dataset.ineligible = String(closed || roundStarted);
-				if (end) end.dataset.ineligible = String(closed);
+				if (finish) finish.dataset.ineligible = String(closed || finished);
 				if (release) release.dataset.ineligible = String(closed);
 				if (changeBoard) changeBoard.dataset.ineligible = String(closed || roundStarted);
 			}

@@ -93,7 +93,7 @@ async function playerClient(t) {
 	return client;
 }
 
-// --- (1) Terminar y borrar ---------------------------------------------------------
+// --- (1) Borrar partida ------------------------------------------------------------
 
 test("crear la sala registra el índice del anfitrión en la misma escritura", async (t) => {
 	const { host, roomId } = await freshRoom(t);

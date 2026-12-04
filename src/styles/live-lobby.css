@@ -80,6 +80,28 @@
 .live-lobby__final-title { margin: 0; font-size: clamp(1.5rem, 6vw, 2.25rem); }
 .live-lobby__final-score { font-weight: 750; }
 
+/* S25: resultados finales. Reemplazan la sala entera: podio legible en el proyector y en el
+   teléfono del anfitrión (360/390), y el ranking completo debajo. Nada de grilla ni reloj. */
+.live-lobby__results { display: grid; gap: var(--space-3); min-width: 0; }
+.live-lobby__results-title { margin: 0; font-size: clamp(1.5rem, 5vw, 2.25rem); }
+.live-lobby__results-subtitle { margin: 0; font-size: 1rem; color: var(--on-surface-muted); text-transform: uppercase; letter-spacing: .08em; }
+.live-lobby__podium, .live-lobby__results-list { list-style: none; padding: 0; margin: 0; display: grid; gap: var(--space-2); min-width: 0; }
+.live-lobby__podium-row { display: grid; grid-template-columns: auto auto minmax(0, 1fr) auto; align-items: center; gap: var(--space-2); border: 1px solid var(--border-strong); border-radius: var(--radius-sm); padding: var(--space-2); background: var(--surface-raised); }
+.live-lobby__podium-row[data-position="1"] { border-width: 2px; background: var(--accent); }
+.live-lobby__podium-medal { font-size: 1.75rem; line-height: 1; }
+.live-lobby__podium-name { font-weight: 800; overflow-wrap: anywhere; }
+.live-lobby__podium-points { font-weight: 800; white-space: nowrap; }
+.live-lobby__results-row { border: 1px solid var(--border); border-radius: var(--radius-sm); padding: .35rem var(--space-2); background: var(--surface-raised); overflow-wrap: anywhere; }
+.live-lobby__results-row:first-child { border-color: var(--border-strong); font-weight: 750; }
+.live-lobby--projector .live-lobby__podium-medal { font-size: 2.5rem; }
+.live-lobby--projector .live-lobby__podium-name { font-size: clamp(1.4rem, 2.4vw, 2rem); }
+.live-lobby--projector .live-lobby__podium-points { font-size: clamp(1.15rem, 2vw, 1.6rem); }
+.live-lobby--projector .live-lobby__results-row { font-size: 1.15rem; }
+@media (min-width: 60rem) {
+	.live-lobby--projector .live-lobby__podium { grid-template-columns: repeat(3, minmax(0, 1fr)); align-items: stretch; }
+	.live-lobby--projector .live-lobby__podium-row { padding: var(--space-3); }
+}
+
 /* S22: fuego del temporizador. La vista escribe `--flame-scale` y `--flame-flicker` desde el
    tiempo que queda de la ronda; el color sale de `data-flame-stage`. No hay ni una escritura
    por segundo: el fuego se calcula en el navegador y el parpadeo es una animación CSS barata. */

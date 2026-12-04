@@ -59,8 +59,10 @@ Marcar cada punto y anotar el equipo y el navegador si algo falla.
 ### Control del anfitrión
 - [ ] **Bloquear ingreso:** un equipo nuevo ya no puede entrar; los que estaban siguen.
 - [ ] **Expulsar** a un jugador: su teléfono muestra el aviso y no puede volver a entrar.
-- [ ] **Terminar y borrar la partida:** se descarga el CSV, se abre en Excel o Sheets con
-      tildes correctas y el total acumulado; después todos ven «La partida terminó».
+- [ ] **Finalizar juego** (también con una palabra en curso): la pantalla pública muestra el
+      podio y el ranking completo; cada teléfono ve «¡Gracias por tu participación!» con su
+      puesto y puntaje (por ejemplo «Quedaste 4º de 28 · 3.250 puntos»).
+- [ ] **Borrar partida:** no descarga nada; la pantalla pública pasa al agradecimiento.
 - [ ] En **Realtime Database → Data** ya no queda la sala ni su código.
 
 ### Juegos clásicos
@@ -76,6 +78,6 @@ Marcar cada punto y anotar el equipo y el navegador si algo falla.
 ## Uso del plan gratuito (medido en emulador, T5)
 
 Una partida de 30 jugadores con 10 preguntas en una misma sala usa 32 conexiones de 100,
-ocupa como máximo unos 37 KB mientras se juega y 0 B después de **Terminar y borrar**, y
+ocupa como máximo unos 37 KB mientras se juega y 0 B después de **Borrar partida**, y
 descarga unos 14 MB contando un margen ×2 (alrededor de 700 partidas por mes en 10 GB). Son estimaciones locales: el uso real se confirma en
 **Realtime Database → Usage** después de esta prueba.

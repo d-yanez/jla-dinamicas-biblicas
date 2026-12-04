@@ -133,6 +133,7 @@ export {
 export {
 	buildCloseUpdate,
 	buildCodeAttemptUpdate,
+	buildFinishUpdate,
 	buildHostRoomIndexUpdate,
 	buildHostBoardUpdate,
 	buildJoinUpdate,
@@ -149,7 +150,19 @@ export {
 	buildStaleCodeAttemptDeleteUpdate,
 	buildViewerUpdate,
 } from "./updates.js";
-export { RANKING_CSV_COLUMNS, buildCumulativeRanking, buildRankingCsv, mergeLiveRound, normalizeRanking, ownReceiptEntry, receiptsByUid } from "./ranking.js";
+export {
+	PODIUM_SIZE,
+	RANKING_CSV_COLUMNS,
+	buildCumulativeRanking,
+	buildRankingCsv,
+	formatScore,
+	mergeLiveRound,
+	normalizeRanking,
+	ownReceiptEntry,
+	podiumEntries,
+	receiptsByUid,
+	resultLine,
+} from "./ranking.js";
 export { createJoinQrDataUrl, createJoinQrSvg, joinUrlFor, projectorUrlFor, readQrFromImageData } from "./qr.js";
 export { liveRoomLinks } from "./links.js";
 export { hostReadyMessage, lobbyCopy } from "./copy.js";

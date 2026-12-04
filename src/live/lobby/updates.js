@@ -286,6 +286,20 @@ export function buildCloseUpdate({ roomId }) {
 	};
 }
 
+/**
+ * Fin del juego (S25): la sala pasa a `FINISHED` y queda bloqueada en una sola escritura. El
+ * servidor sólo lo acepta del anfitrión dueño, con la sala en `LOBBY` y sin ronda viva (la
+ * última ronda se cierra y se archiva antes), y desde ahí ya no se abre otra ronda ni entra
+ * nadie: sólo queda borrar la partida entera.
+ */
+export function buildFinishUpdate({ roomId }) {
+	requireRoomId(roomId);
+	return {
+		[roomMetaPath(roomId, "status")]: ROOM_STATUS.finished,
+		[roomMetaPath(roomId, "locked")]: true,
+	};
+}
+
 export function buildLockUpdate({ roomId, locked }) {
 	requireRoomId(roomId);
 	if (typeof locked !== "boolean") throw new TypeError("El bloqueo es verdadero o falso.");
