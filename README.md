@@ -354,7 +354,7 @@ que una pantalla recargada —con un UID anónimo nuevo— no quede sin cupo.
 7. **Música de fondo (S14).** La pantalla pública y la pantalla del anfitrión tienen
    reproductor: reproducir/pausar, **Siguiente pista**, volumen y bucle. Arranca en pausa y muda
    porque los navegadores bloquean el autoplay; el volumen se recuerda en ese navegador
-   (`localStorage`, clave `jla.v2.live.music.volume`). Las tres pistas instrumentales están
+   (`localStorage`, clave `jla.v2.live.music.volume`). Las cuatro pistas instrumentales (la de suspenso, «Horror Suspense», suena por defecto) están
    incluidas en `assets/audio/`, son de dominio público (CC0 1.0) y sus créditos, fuentes y
    tamaños están en `assets/audio/CREDITS.md`; se sirven desde el mismo sitio, sin CDN. El
    teléfono del jugador no tiene reproductor ni pide esos archivos.
