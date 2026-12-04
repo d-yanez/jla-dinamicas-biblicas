@@ -34,6 +34,10 @@ export function renderLobbyScreen({ role, params, setup }) {
 	let ownReceipt;
 	let archives;
 	let liveReveal;
+	let liveHint;
+	let hintTimer;
+	let hintScheduleKey;
+	let hintPending = false;
 	let lastRanking = [];
 	let serverOffset = 0;
 	let lastGuessAt = 0;
@@ -214,6 +218,8 @@ export function renderLobbyScreen({ role, params, setup }) {
 			const reconnected = value && !connected;
 			connected = value; view.connected(value);
 			if (reconnected && room && role !== "admin") void refreshPresence();
+			// S7/S17: al reconectar no se repite el reloj; sólo se re-evalúa si falta la pista.
+			if (reconnected) scheduleHint();
 		}, reportError));
 	}
 
@@ -321,6 +327,59 @@ export function renderLobbyScreen({ role, params, setup }) {
 		view.roundReveal(reveal?.answer ?? null);
 	}
 
+	/**
+	 * Pista de mitad de ronda (S17): celdas de la palabra que el servidor ya validó contra su
+	 * solución privada. Se marcan con un estilo propio, distinto del de la solución revelada.
+	 */
+	function applyHint() {
+		if (disposed || terminal) return;
+		const node = liveHint && typeof liveHint === "object" ? liveHint : null;
+		const cells = node ? [node.cell0, node.cell1].filter((cell) => Number.isInteger(cell)) : [];
+		view.roundHint(cells);
+	}
+
+	function clearHintTimer() {
+		if (hintTimer === undefined) return;
+		clearTimeout(hintTimer);
+		hintTimer = undefined;
+	}
+
+	/**
+	 * S7: una sola escritura a mitad de ronda, nunca por segundo. Un único temporizador apunta
+	 * a `openedAt + durationMs / 2` con el reloj del servidor (`serverTimeOffset` + reloj
+	 * local). Al reconectar se reprograma y, si la mitad ya pasó y la pista no existe, se
+	 * publica en ese momento; si ya está publicada no se vuelve a escribir.
+	 */
+	function scheduleHint() {
+		if (role !== "admin" || disposed || terminal) return;
+		const round = roundSnapshot;
+		const pending = round && typeof round.openedAt === "number" && typeof round.durationMs === "number"
+			&& typeof round.closedAt !== "number" && !liveHint;
+		if (!pending) { clearHintTimer(); hintScheduleKey = undefined; return; }
+		const key = `${round.openedAt}:${round.durationMs}`;
+		if (hintScheduleKey === key && hintTimer !== undefined) return;
+		clearHintTimer();
+		hintScheduleKey = key;
+		const halfAt = round.openedAt + Math.floor(round.durationMs / 2);
+		const wait = Math.max(0, halfAt - (Date.now() + serverOffset));
+		hintTimer = setTimeout(() => { hintTimer = undefined; void publishHint(); }, wait);
+	}
+
+	/** Publica la pista una sola vez; el servidor rechaza una segunda escritura o una temprana. */
+	async function publishHint() {
+		if (role !== "admin" || disposed || terminal || !room || liveHint || hintPending) return;
+		hintPending = true;
+		try {
+			const hint = await client.publishHint(room.roomId);
+			if (hint && !disposed && !terminal) { liveHint = hint; applyHint(); }
+		} catch (error) {
+			// Otra pestaña pudo publicarla antes o la ronda ya cerró: no es un error para la persona.
+			if (!disposed && !terminal && error?.code !== LIVE_ERROR.permissionDenied) view.say(error?.message ?? "No se pudo publicar la pista.", true);
+		} finally {
+			hintPending = false;
+		}
+	}
+
 	function links(code) {
 		const basePath = location.pathname.endsWith("/") ? location.pathname : location.pathname.replace(/[^/]*$/u, "");
 		// Enlaces y QR según el modo: el emulador conserva loopback + `?modo=emulador`; el sitio
@@ -361,7 +420,11 @@ export function renderLobbyScreen({ role, params, setup }) {
 				else finish("La sala venció. Pedile al administrador un código nuevo.");
 			}, Math.max(0, state.expiresAt - Date.now()));
 		}, reportError));
-		stops.add(client.subscribeServerOffset((value) => { serverOffset = value; }, reportError));
+		stops.add(client.subscribeServerOffset((value) => {
+			serverOffset = value;
+			// Con el reloj del servidor corregido, la mitad de ronda se agenda exacta.
+			scheduleHint();
+		}, reportError));
 		// Ranking parcial entre rondas: lo leen el anfitrión, los jugadores y la pantalla (S13).
 		stops.add(client.subscribeRoundArchives(roomId, (value) => {
 			archives = value ?? {};
@@ -373,12 +436,19 @@ export function renderLobbyScreen({ role, params, setup }) {
 			liveReveal = value ?? null;
 			applyReveal();
 		}, reportError));
+		stops.add(client.subscribeRoundHint(roomId, (value) => {
+			if (disposed || terminal) return;
+			liveHint = value ?? null;
+			applyHint();
+			scheduleHint();
+		}, reportError));
 		stops.add(client.subscribeRound(roomId, (value) => {
 			if (disposed || terminal) return;
 			roundSnapshot = value ?? null;
 			if (!roundSnapshot) {
 				// La ronda terminó y se archivó: no hay ronda viva y todos ven el acumulado.
 				clearInterval(roundTimer); roundTimer = undefined;
+				clearHintTimer(); hintScheduleKey = undefined; liveHint = null;
 				view.roundBetween();
 				showCumulative();
 				applyReveal();
@@ -386,6 +456,8 @@ export function renderLobbyScreen({ role, params, setup }) {
 			}
 			view.drawRound(roundSnapshot);
 			applyReveal();
+			applyHint();
+			scheduleHint();
 			view.tickRound(Date.now() + serverOffset);
 			showScores(); showOwnScore(); showCumulative();
 			if (!roundTimer) roundTimer = setInterval(() => {
@@ -506,6 +578,7 @@ export function renderLobbyScreen({ role, params, setup }) {
 		disposed = true; operation += 1;
 		clearTimeout(expiryTimer);
 		clearInterval(roundTimer);
+		clearHintTimer();
 		view.disposeMusic?.();
 		for (const stop of stops) stop();
 		stops.clear();

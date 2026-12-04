@@ -23,6 +23,8 @@ export function createRoundView({ role, onStart, onSelect, onClose, onNext, onRe
   const clock = el("p", { "data-round-timer": "", role: "timer" });
   // Aviso accesible propio de la revelación: no pisa el estado de la ronda ni del jugador.
   const revealNote = el("p", { class: "field__hint", "data-round-reveal": "", role: "status", hidden: true });
+  // Aviso de la pista de mitad de ronda (S17): distinto del de la solución revelada.
+  const hintNote = el("p", { class: "field__hint", "data-round-hint-note": "", role: "status", hidden: true });
   const feedback = el("p", { "data-round-feedback": "", role: "status", "aria-live": "polite" });
   const word = el("select", { id: "round-word", class: "input" });
   const duration = el("input", { id: "round-duration", class: "input", type: "number", min: "10", max: "600", step: "1", value: "60" });
@@ -54,7 +56,7 @@ export function createRoundView({ role, onStart, onSelect, onClose, onNext, onRe
   zoom.addEventListener("input", () => grid.style.setProperty("--live-cell", `${zoom.value}px`));
   grid.style.setProperty("--live-cell", `${zoom.value}px`);
   const actions = admin ? el("div", { class: "form-actions" }, closeButton, revealButton, nextButton) : null;
-  const playing = el("div", { hidden: true }, goal, clock, revealNote,
+  const playing = el("div", { hidden: true }, goal, clock, revealNote, hintNote,
     actions,
     el("label", { for: "round-zoom" }, "Zoom del tablero"), zoom,
     el("p", { class: "field__hint" }, player ? "Arrastrá una línea o elegí la primera y la última letra. Podés volver a intentar sin perder puntos." : "Tablero público: las soluciones siguen privadas."),
@@ -122,6 +124,37 @@ export function createRoundView({ role, onStart, onSelect, onClose, onNext, onRe
     if (revealButton) revealButton.hidden = true;
     revealNote.textContent = "Solución marcada en el tablero.";
     revealNote.hidden = false;
+  }
+
+  /** Apaga la pista (S17): al empezar la palabra siguiente el tablero se vuelve a dibujar. */
+  function clearHintMarks() {
+    cells.forEach((cell, index) => {
+      if (cell.dataset.hint !== "true") return;
+      delete cell.dataset.hint;
+      cell.setAttribute("aria-label", `Fila ${Math.floor(index / SIZE) + 1}, columna ${index % SIZE + 1}, ${cell.textContent ?? ""}`);
+    });
+    hintNote.hidden = true;
+    hintNote.textContent = "";
+  }
+
+  /**
+   * Marca en el tablero las celdas de la pista de mitad de ronda (S17). Es un estilo propio
+   * (`data-hint`), distinto del de la solución (`data-reveal`): ninguna celda de la pista se
+   * confunde con la palabra resuelta.
+   */
+  function markHint(list) {
+    const selected = new Set((Array.isArray(list) ? list : []).filter((index) => Number.isInteger(index) && index >= 0 && index < cells.length));
+    if (selected.size === 0) return;
+    cells.forEach((cell, index) => {
+      if (selected.has(index) && cell.dataset.hint !== "true") {
+        cell.dataset.hint = "true";
+        cell.setAttribute("aria-label", `${cell.getAttribute("aria-label")}, pista de mitad de ronda`);
+      }
+    });
+    hintNote.textContent = selected.size === 1
+      ? "Pista de mitad de ronda: una letra de la palabra está marcada."
+      : "Pista de mitad de ronda: dos letras de la palabra están marcadas.";
+    hintNote.hidden = false;
   }
 
   function highlight(from, to) {
@@ -213,6 +246,8 @@ export function createRoundView({ role, onStart, onSelect, onClose, onNext, onRe
       feedback.textContent = "";
       revealNote.hidden = true;
       revealNote.textContent = "";
+      hintNote.hidden = true;
+      hintNote.textContent = "";
       if (closeButton) closeButton.hidden = typeof round.closedAt === "number";
       if (revealButton) revealButton.hidden = true;
       if (nextButton) nextButton.hidden = true;
@@ -236,6 +271,7 @@ export function createRoundView({ role, onStart, onSelect, onClose, onNext, onRe
       if (closeButton) closeButton.hidden = true;
       if (revealButton) revealButton.hidden = true;
       if (nextButton) nextButton.hidden = true;
+      clearHintMarks();
       clock.textContent = "";
       status.textContent = admin
         ? "Ronda archivada en el ranking acumulado."
@@ -269,6 +305,10 @@ export function createRoundView({ role, onStart, onSelect, onClose, onNext, onRe
     /** Marca la solución (S15): la clave ya validada contra la solución privada del servidor. */
     reveal(answerKey) {
       markRevealed(answerKey);
+    },
+    /** Pista de mitad de ronda (S17): celdas de la palabra que el servidor ya validó. */
+    hint(list) {
+      markHint(list);
     },
     /** Puntaje acumulado propio del jugador, con la ronda en curso si ya respondió. */
     accumulated(text) {

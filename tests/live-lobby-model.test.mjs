@@ -1388,12 +1388,12 @@ test("el ranking acumulado suma rondas, comparte empates y deja en cero a quien 
 	});
 	assert.deepEqual(ranking.map((row) => [row.position, row.alias, row.score, row.rounds]), [
 		[1, "Ana", 2000, 2],
-		[2, "Beto", 750, 1],
-		[2, "Caro", 750, 1],
+		[2, "Beto", 550, 1],
+		[2, "Caro", 550, 1],
 		[4, "Dani", 0, 0],
 	]);
 	const csv = buildRankingCsv(ranking);
-	assert.equal(csv, "\uFEFFposicion,alias,puntaje\r\n1,Ana,2000\r\n2,Beto,750\r\n2,Caro,750\r\n4,Dani,0");
+	assert.equal(csv, "\uFEFFposicion,alias,puntaje\r\n1,Ana,2000\r\n2,Beto,550\r\n2,Caro,550\r\n4,Dani,0");
 });
 
 test("un comprobante fuera de la ventana del servidor no suma y un reintento no descuenta", async () => {
@@ -1426,6 +1426,81 @@ test("el ingreso del anfitrión con Google espera a la persona y el resto de las
 	assert.match(source, /authenticate: \(\) => run\(authenticate, \{ timeoutMs: HOST_SIGN_IN_TIMEOUT_MS \}\)/u, "sólo el ingreso usa el límite largo");
 	assert.equal((source.match(/timeoutMs: HOST_SIGN_IN_TIMEOUT_MS/gu) ?? []).length, 1, "ninguna otra operación usa el límite largo");
 	assert.match(source, /setTimeout\([^]*?timeoutMs\)/u, "el temporizador usa el límite recibido");
+});
+
+// --- pista de mitad de ronda (T6c/S17) -------------------------------------
+
+test("la pista es un payload de dos hojas con el reloj del servidor y celdas privadas", async () => {
+	const { buildHintUpdate, buildRoundOpenUpdate } = await import("../src/live/lobby/updates.js");
+	const { roundHintPath, roundPrivateCellPath, roundPrivatePath } = await import("../src/live/lobby/paths.js");
+	const { hintCells, prepareRound } = await import("../src/live/round/model.js");
+	const roomId = "sala-de-prueba";
+	const update = buildHintUpdate({ roomId, cells: [62, 102] });
+	assert.deepEqual(update, {
+		[roundHintPath(roomId, "at")]: SERVER_TIMESTAMP,
+		[roundHintPath(roomId, "cell0")]: 62,
+		[roundHintPath(roomId, "cell1")]: 102,
+	});
+	assert.equal(roundHintPath(roomId, "cell0"), `rooms/${roomId}/round/hint/cell0`, "la hoja con dígito es válida");
+	const single = buildHintUpdate({ roomId, cells: [62] });
+	assert.equal(Object.keys(single).length, 2, "una sola celda escribe la marca y una hoja");
+	assert.equal(Object.keys(single).some((path) => path.endsWith("/cell1")), false, "nunca una segunda celda inventada");
+	assert.throws(() => buildHintUpdate({ roomId, cells: [1, 2, 3] }), TypeError, "tres celdas no se arman");
+	assert.throws(() => buildHintUpdate({ roomId, cells: [] }), TypeError);
+	assert.throws(() => buildHintUpdate({ roomId, cells: [-1] }), TypeError);
+	assert.throws(() => buildHintUpdate({ roomId, cells: ["r0c0-r0c1"] }), TypeError, "una celda es un número del tablero");
+	assert.throws(() => buildHintUpdate({ roomId: "sala/mala", cells: [1] }), TypeError);
+
+	// La apertura escribe las celdas privadas de la palabra en la misma escritura que la solución.
+	const letters = Array(400).fill("X");
+	for (const [offset, letter] of [..."CRUZ"].entries()) letters[3 + offset * 20] = letter;
+	const round = prepareRound({
+		board: { size: 20, grid: letters.join(""), placements: { 0: { wordId: "w1", normalized: "CRUZ", direction: "down", start: { row: 0, col: 3 } } } },
+		wordId: "w1",
+		durationMs: 30_000,
+	});
+	assert.equal(round.ok, true);
+	const opening = buildRoundOpenUpdate({ roomId, round });
+	assert.deepEqual(round.private.cells, [3, 23, 43, 63], "las celdas privadas van en orden de la palabra");
+	for (const [index, cell] of round.private.cells.entries()) {
+		assert.equal(opening[roundPrivateCellPath(roomId, index)], cell, `la celda privada ${index} viaja en la apertura`);
+	}
+	assert.equal(opening[roundPrivatePath(roomId, "answer0")], round.private.answerKeys[0]);
+	const hint = hintCells({ cells: round.private.cells, random: () => 0 });
+	assert.deepEqual(hint, [3, 43], "la pista sale de esas celdas privadas");
+	for (const cell of hint) assert.equal(round.private.cells.includes(cell), true);
+});
+
+test("las reglas publican la pista a mitad de ronda, sólo con celdas privadas y una sola vez", async () => {
+	const { readFileSync } = await import("node:fs");
+	const rules = JSON.parse(readFileSync(new URL("../firebase/live/database.rules.json", import.meta.url), "utf8")).rules;
+	const round = rules.rooms["$roomId"].round;
+	const hint = round.hint;
+	assert.equal(hint[".write"], false, "la pista no se escribe como contenedor");
+	assert.match(hint[".validate"], /hasChildren\(\['at','cell0'\]\)/u, "la marca y una celda llegan juntas");
+	assert.equal(hint.cell2, undefined, "no existe una tercera celda");
+	assert.match(hint[".read"], /members/u, "la lee el jugador");
+	assert.match(hint[".read"], /viewers/u, "la lee la pantalla pública");
+	assert.match(hint[".read"], /hostUid'\)\.val\(\) === auth\.uid/u, "la lee el anfitrión");
+	for (const field of ["at", "cell0", "cell1"]) {
+		const rule = hint[field][".write"];
+		assert.match(rule, /allowlist/u, `${field}: exige la lista de anfitriones`);
+		assert.match(rule, /sign_in_provider/u);
+		assert.match(rule, /meta'\)\.child\('hostUid'\)\.val\(\) === auth\.uid/u, `${field}: sólo el anfitrión dueño`);
+		assert.match(rule, /!data\.exists\(\)/u, `${field}: se escribe una sola vez`);
+		assert.match(rule, /child\('public'\)\.child\('openedAt'\)\.val\(\) \+ [^]*?child\('durationMs'\)\.val\(\) \/ 2/u, `${field}: exige la mitad del tiempo`);
+		assert.equal(rule.includes("now <"), false, `${field}: ninguna condición permite escribir antes`);
+	}
+	assert.match(hint.at[".write"], /newData\.val\(\) === now/u, "la marca la pone el servidor");
+	assert.match(hint.cell0[".write"], /newData\.isNumber\(\)/u);
+	assert.match(hint.cell0[".write"], /private'\)\.child\('cell0'\)\.val\(\)/u, "cada celda se compara con la lista privada");
+	assert.match(hint.cell0[".write"], /private'\)\.child\('cell19'\)\.val\(\)/u);
+	assert.match(hint.cell1[".write"], /newData\.val\(\) !== newData\.parent\(\)\.child\('cell0'\)\.val\(\)/u, "las dos celdas son distintas");
+	assert.equal((hint.cell0[".write"].match(/private'\)\.child\('cell/gu) ?? []).length, 20, "veinte celdas privadas posibles");
+	assert.match(round.private["$cell"][".write"], /\$cell\.matches\(\/\^cell\(\[0-9\]\|1\[0-9\]\)\$\//u, "sólo hojas cellN en lo privado");
+	assert.match(round.private["$cell"][".write"], /newData\.val\(\) <= 399/u, "una celda del tablero 20x20");
+	assert.match(round.private["$cell"][".write"], /meta'\)\.child\('locked'\)\.val\(\) === true/u, "sólo al abrir la ronda");
+	assert.match(round.private["$cell"][".write"], /!root\.child\('rooms'\)\.child\(\$roomId\)\.child\('round'\)\.exists\(\)/u, "antes de abrir no hay celdas");
 });
 
 // --- solución revelada (T6b/S15) -------------------------------------------

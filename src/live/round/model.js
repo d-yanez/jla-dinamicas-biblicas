@@ -50,6 +50,26 @@ export function answerCells(answerKey, size = SOPA_SIZE) {
 	return Array.from({ length: steps + 1 }, (_, step) => (start.row + rowStep * step) * size + start.col + colStep * step);
 }
 
+/**
+ * Pista de mitad de ronda (S17): una o dos celdas de la palabra, separadas entre sí por al
+ * menos una letra, elegidas con el generador aleatorio que se inyecte (así la prueba es
+ * determinista). Nunca devuelve la palabra entera: con tres letras o menos la pista es una
+ * sola celda, y dos celdas consecutivas no valen porque se leería un fragmento contiguo.
+ */
+export function hintCells({ cells, random = Math.random } = {}) {
+	if (!Array.isArray(cells)) return null;
+	const positions = [...new Set(cells)];
+	if (positions.length < 2) return null;
+	const source = typeof random === "function" ? random : Math.random;
+	const pick = (list) => list[Math.min(list.length - 1, Math.max(0, Math.floor(Number(source()) * list.length)))];
+	const firstIndex = positions.indexOf(pick(positions));
+	const away = positions.map((_, index) => index).filter((index) => Math.abs(index - firstIndex) >= 2);
+	if (positions.length <= 3 || away.length === 0) return [positions[firstIndex]];
+	const secondIndex = pick(away);
+	const chosen = [positions[firstIndex], positions[secondIndex]].sort((left, right) => left - right);
+	return [...new Set(chosen)];
+}
+
 /** Never place the seed, word IDs, or coordinates in a participant-readable node. */
 export function prepareRound({ board, wordId, durationMs = ROUND_DEFAULT_DURATION_MS } = {}) {
   if (!Number.isInteger(durationMs) || durationMs < ROUND_MIN_DURATION_MS || durationMs > ROUND_MAX_DURATION_MS || durationMs % 1000 !== 0) {
@@ -74,7 +94,9 @@ export function prepareRound({ board, wordId, durationMs = ROUND_DEFAULT_DURATIO
   return {
     ok: true,
     public: { schema: ROUND_SCHEMA, grid: board.grid, size: SOPA_SIZE, target: word, durationMs },
-    private: { answerKeys: keys },
+    // `cells` son las celdas de la palabra en orden: la pista de mitad de ronda sólo puede
+    // publicar celdas de esta lista privada (las reglas del servidor la comparan una a una).
+    private: { answerKeys: keys, cells },
   };
 }
 
@@ -88,7 +110,9 @@ export function scoreReceipt(round, receivedAt) {
     return { ok: false };
   }
   const remainingMs = openedAt + durationMs - receivedAt;
-  return { ok: true, remainingMs, score: 500 + Math.round(500 * remainingMs / durationMs) };
+  // S18: 100 puntos por responder dentro de la ventana y hasta 900 más según el tiempo que
+  // quedaba: con el reloj del servidor, responder al abrir da 1000 y al cerrar, 100.
+  return { ok: true, remainingMs, score: 100 + Math.round(900 * remainingMs / durationMs) };
 }
 
 /**

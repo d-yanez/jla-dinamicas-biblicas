@@ -85,7 +85,7 @@ test("dos rondas seguidas: el acumulado suma los comprobantes del servidor", asy
 	const submitted1 = await ana.submitAnswer(roomId, answer1.start, answer1.end);
 	assert.equal(submitted1.accepted, true);
 	const score1 = host.roundScore(first, submitted1.receipt).score;
-	assert.ok(score1 >= 500 && score1 <= 1000, `puntaje del servidor en rango: ${score1}`);
+	assert.ok(score1 >= 100 && score1 <= 1000, `puntaje del servidor en rango (S18: 100 a 1000): ${score1}`);
 
 	// Con la ronda viva no se puede archivar ni abrir otra palabra, y nada cambia.
 	const before = snapshotHash(await ownerGet(`rooms/${roomId}`));
