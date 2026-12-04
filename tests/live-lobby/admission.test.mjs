@@ -21,7 +21,9 @@ import {
 	ownerGet,
 	ownerSet,
 	rawJoinUpdate,
+	normalizeDenial,
 	resetDatabase,
+	snapshotHash,
 	ROOM_TTL_MS,
 } from "./helpers.mjs";
 
@@ -310,4 +312,27 @@ test("el jugador no puede cambiar estado, temporizador, roles ni el tablero", as
 	]) {
 		await assert.rejects(action, (error) => error.code === "PERMISSION_DENIED", label);
 	}
+});
+
+test("el alias admite hasta 20 caracteres, como valida la app; 21 no entra", async (t) => {
+	const host = await openHost();
+	t.after(() => host.close());
+	const { roomId } = await createRoomFor(host);
+	const aliases = ["iPhone dyanez", "Veinte caracteres ok"];
+	for (const [seat, alias] of aliases.entries()) {
+		const player = await openSession();
+		t.after(() => player.close());
+		await joinAs(player, { roomId, uid: player.uid, seat, alias });
+		assert.equal(await ownerGet(`rooms/${roomId}/members/${player.uid}/alias`), alias);
+		assert.equal(await ownerGet(`rooms/${roomId}/seats/${seat}/alias`), alias);
+	}
+	const long = await openSession();
+	t.after(() => long.close());
+	await claimRoom(long.uid, roomId);
+	const before = snapshotHash(await ownerGet(`rooms/${roomId}`));
+	// El constructor del cliente ya rechaza 21 caracteres: se escribe a mano para probar al servidor.
+	const error = await long.update(rawJoinUpdate({ roomId, uid: long.uid, seatKey: "5", alias: "Veintiun caracteres x" }))
+		.then(() => null, (reason) => normalizeDenial(reason));
+	assert.equal(error?.code, "PERMISSION_DENIED");
+	assert.equal(snapshotHash(await ownerGet(`rooms/${roomId}`)), before);
 });
