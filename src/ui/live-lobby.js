@@ -89,7 +89,13 @@ export function createLobbyView({ role, code = "", mode, actions }) {
 	const people = el("section", { class: "panel" }, el("h2", {}, "Sala de espera"), mine, count, roomStatus, roster);
 	const room = el("div", { class: "live-lobby__layout", hidden: true }, people);
 	if (admin || projector) room.append(share);
-	const round = createRoundView({ role, onStart: actions.startRound, onSelect: actions.selectAnswer });
+	const round = createRoundView({
+		role,
+		onStart: actions.startRound,
+		onSelect: actions.selectAnswer,
+		onClose: actions.closeRound,
+		onNext: actions.nextRound,
+	});
 	room.append(round.root);
 	const lock = admin ? el("button", { class: "btn btn--ghost", type: "button", "data-action": "lock", onclick: () => actions.lock() }, "Bloquear ingreso") : null;
 	// S12: primero se descarga el ranking y recién después se borra la partida (dos pasos).
@@ -121,6 +127,9 @@ export function createLobbyView({ role, code = "", mode, actions }) {
 			if (!admin && round.root.parentNode === room) room.prepend(round.root);
 		},
 		tickRound: (now) => round.tick(now),
+		roundBetween: () => round.betweenRounds(),
+		roundRanking: (entries) => round.ranking(entries),
+		roundAccumulated: (text) => round.accumulated(text),
 		roundResult: (message, score) => round.result(message, score),
 		roundScores: (entries) => round.leaderboard(entries),
 		connected(value) { connection.textContent = value ? copy.connected : copy.reconnecting; },

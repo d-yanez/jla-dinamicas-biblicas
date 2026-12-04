@@ -253,10 +253,12 @@ ver presencia y usar una pantalla pública de solo lectura. La sala admite **tre
 y **cuatro conexiones simultáneas por participante**: son cupos fijos que las reglas del servidor
 reservan de a uno, así que abrir más pestañas no aumenta el cupo (la cuarta pantalla recibe
 «pantalla pública completa»). El anfitrión puede bloquear el ingreso,
-expulsar, liberar pantallas públicas, terminar y borrar la partida e iniciar **una ronda de sopa de
-letras** con una palabra anunciada del tablero
-aprobado. Corre **únicamente** contra emuladores locales: no hay despliegue, conexión con Firebase
-real, rondas sucesivas ni torneo. La versión clásica sigue igual.
+expulsar, liberar pantallas públicas, terminar y borrar la partida y jugar **hasta diez rondas
+seguidas en la misma sala**: una palabra del tablero aprobado por ronda, duración editable (30 s
+incluidos), cada palabra una sola vez. Entre rondas se ve el **ranking acumulado parcial** (también
+en la pantalla pública) y cada jugador ve su puesto y su puntaje. Corre **únicamente** contra
+emuladores locales: no hay despliegue, conexión con Firebase real ni torneo. La versión clásica
+sigue igual.
 
 **Fin de partida sin datos que sobren (S12).** El botón **Terminar y borrar la partida** primero
 descarga el ranking final (`posicion,alias,puntaje`, CSV UTF-8 con BOM para Excel, con `'` delante
@@ -293,12 +295,21 @@ que una pantalla recargada —con un UID anónimo nuevo— no quede sin cupo.
    desde la primera letra hasta la última, o seleccionalas una a una; podés ajustar el zoom.
    Una respuesta incorrecta permite reintentar sin descuento, con un intento por segundo por
    identidad verificado por las reglas del emulador. Una respuesta correcta obtiene un único
-   comprobante por identidad: el tiempo del servidor determina entre 500 y 1000 puntos. El
-   anfitrión ve el puntaje derivado; el proyector sólo ve el tablero y el tiempo. No se escribe
-   una cuenta atrás cada segundo. Tras recargar, la misma identidad conserva su comprobante.
+   comprobante por identidad y ronda: el tiempo del servidor determina entre 500 y 1000 puntos. El
+   anfitrión ve el puntaje derivado; el proyector sólo ve el tablero, el tiempo y el ranking
+   acumulado. No se escribe una cuenta atrás cada segundo. Tras recargar, la misma identidad
+   conserva su comprobante.
+5. **Rondas seguidas (S13).** Cuando la ronda termina —reloj del servidor o **Terminar la ronda
+   ahora**— el anfitrión pulsa **Siguiente palabra**: la ronda se archiva como copia exacta de lo
+   que el servidor validó (palabra, tiempos y marcas de recepción) y se borra la ronda viva en una
+   sola escritura. Recién entonces se ofrece la siguiente palabra del tablero, sin repetir ninguna
+   y con un tope de diez rondas por sala. **Ver ranking** muestra el acumulado parcial; el jugador
+   ve su acumulado y su puesto, también entre rondas. El servidor acepta el archivo sólo si la
+   ronda ya terminó, sólo con copias iguales a los comprobantes reales y sólo una vez por índice,
+   así que los puntajes siguen sin ser escribibles por nadie.
 5. En el modo emulador el QR contiene `127.0.0.1`: **no sirve desde un teléfono físico distinto**.
    Lo comprobado es un navegador con viewport móvil en este equipo (360x640 y 390x844, sin
-   desborde horizontal y con objetivos táctiles de al menos 44 px). El modo público arma el
+   desborde horizontal y con objetivos táctiles de al menos 44 px), jugando dos rondas seguidas. El modo público arma el
    enlace del sitio publicado, sin loopback y sin `?modo=emulador` (ver «Enlaces y textos por
    modo»), pero sigue apagado: no uses estas rutas como evento real.
 
@@ -308,8 +319,8 @@ La pantalla clásica y el configurador no cargan el SDK hasta iniciar una acció
 Las reglas reales siguen deny-all. El test integral reproducible (emuladores exclusivos,
 Playwright y Chrome instalados) es `node tests/live-lobby-ui-browser.mjs` dentro de
 `firebase emulators:exec --only auth,database --project demo-jla-live-lobby` desde
-`firebase/live/`; comprueba las tres vistas, QR, ingreso, presencia, una ronda puntuada, recarga,
-expulsión y cierre.
+`firebase/live/`; comprueba las tres vistas, QR, ingreso, presencia, dos rondas seguidas con
+ranking acumulado parcial, recarga, expulsión y cierre.
 Al terminar la partida el ranking se descarga y la sala se borra: participantes y pantalla pública
 muestran «La partida terminó» (o «el anfitrión liberó esta pantalla pública»).
 La validación de seguridad independiente sigue pendiente: estos resultados locales **no**
@@ -403,7 +414,15 @@ se carga con `import()` dinámico sólo al crear el cliente.
 | `deleteRoom({ roomId, code })` | fin de partida: sala, código e índice del anfitrión en una sola escritura; idempotente |
 | `releaseViewers(roomId)` | libera los tres cupos públicos con sus registros (sólo el anfitrión) |
 | `clearStaleCodeAttempt()` | descarta el intento propio vencido (más de 20 s) con su código reclamado |
+| `startRound(roomId, { wordId, durationMs })` | abre una ronda con una palabra no usada del tablero aprobado (máximo diez por sala) |
+| `closeRound(roomId)` | cierra la ronda viva antes de tiempo con el reloj del servidor; corta los envíos |
+| `archiveRound(roomId)` | copia al ranking lo que el servidor validó y borra la ronda viva en una sola escritura; sólo con la ronda terminada |
+| `advanceRound(roomId, { wordId, durationMs })` | archiva la ronda terminada y abre la siguiente |
+| `submitAnswer(roomId, start, end)` / `roundScore(round, receipt)` | intento + comprobante propios y puntaje derivado del tiempo del servidor |
+| `listRoundWords(roomId)` | palabras del tablero con `used: true|false` (sólo el anfitrión) |
+| `subscribeRound` / `subscribeRoundArchives` / `subscribeOwnReceipt` / `subscribeRoundReceipts` | ronda viva, ranking acumulado (todos los roles), comprobante propio y comprobantes de la ronda para el anfitrión |
 | `buildRankingCsv(entries)` | CSV del ranking (BOM, acentos, empates, sin fórmulas): arma el archivo en el navegador |
+| `buildCumulativeRanking({ archives, roster })` | ranking acumulado con posiciones compartidas en empate; suma sólo comprobantes del servidor |
 | `subscribeLobby(roomId, cb)` / `subscribeOwnMember` / `subscribePresence` | devuelven `unsubscribe`. Tres listeners acotados, nunca sobre la raíz |
 | `dispose()` | cierra listeners y la app del SDK |
 | `liveRoomLinks({ mode, origin, basePath, code })` | enlace de ingreso y de pantalla según el modo: emulador con `?modo=emulador`, público en el sitio publicado |
@@ -412,7 +431,7 @@ se carga con `import()` dinámico sólo al crear el cliente.
 
 ### Modelo de datos (todo bajo hojas exactas)
 
-`allowlist/<uid>` · `hostRooms/<uid>/<roomId>` · `codeAttempts/<uid>` · `roomCodes/<code>` · `rooms/<roomId>/{meta,board,seats,members,viewerSlots,viewers,presence,bans}`.
+`allowlist/<uid>` · `hostRooms/<uid>/<roomId>` · `codeAttempts/<uid>` · `roomCodes/<code>` · `rooms/<roomId>/{meta,board,seats,members,viewerSlots,viewers,presence,bans}` · `rooms/<roomId>/round/{public,private,attempts,receipts}` (la ronda viva) · `rooms/<roomId>/rounds/<0..9>/{schema,target,openedAt,durationMs,receipts}` (las archivadas) · `rooms/<roomId>/usedWords/<PALABRA>`.
 Las reglas (`firebase/live/database.rules.json`) son la autoridad: sin `.write` en contenedores, sin
 campos inventados, con reciprocidad entre butaca y membresía (cada una exige el valor de la otra en
 la misma escritura) y entre el cupo de pantalla y el registro del espectador, y con el
@@ -420,6 +439,12 @@ la misma escritura) y entre el cupo de pantalla y el registro del espectador, y 
 espectador lleva su `slot`, que debe coincidir con `viewerSlots/<slot>/uid`. Las lecturas compartidas
 de miembro y espectador (sala, butacas, miembros, espectadores, presencia y ronda pública) vencen
 con la sala; la del anfitrión no, para que pueda verla y cerrarla.
+Rondas seguidas (S13): la ronda viva sólo se borra entera y sólo cuando el servidor ya pasó su
+`openedAt + durationMs` o el anfitrión escribió `public/closedAt`; el archivo de cada ronda exige
+que esa ronda desaparezca en la misma escritura, copias iguales a los comprobantes reales y una
+sola vez por índice `0..9`; la apertura exige al menos un índice libre (tope de diez) y que la
+palabra no esté en `usedWords`, que se marca en la misma escritura. Con `public/closedAt`
+presente, las reglas de intentos y comprobantes rechazan envíos nuevos.
 El fin de partida añade tres reglas de borrado exclusivas del anfitrión dueño (sala entera con
 `!newData.exists()`, código con el mismo `hostUid` y su `hostRooms`), la liberación recíproca de
 cupos públicos y el descarte de intentos de código vencidos. Como en Realtime Database una regla
@@ -497,12 +522,15 @@ emulador (ingreso y ronda) viven en `tests/live-lobby-ui-browser.mjs`.
 `scripts/load-live-lobby.mjs` corre un escenario completo con el **cliente real** y el **SDK real**
 (no dobles) contra los emuladores y mide cuotas: el anfitrión crea la sala, **30 jugadores entran
 en paralelo** con `joinRoom` (cada uno con su sesión anónima), se registra **una pantalla pública**
-y la presencia de los 31 participantes, se juega **una ronda de sopa de 30 s** con los 30 envíos
-(15 aciertos al primer intento y 15 con un reintento previo), el **jugador 31 recibe
-`LIVE_ROOM_FULL`** y el fin de partida descarga el ranking y borra todo. Son 170 afirmaciones:
-butacas distintas (0..29), cero membresías duplicadas, cada comprobante puntuado una sola vez,
-sala/código/índice inexistentes después del borrado y 0 B guardados. Toda espera tiene
-vencimiento, así que la corrida no puede quedar colgada.
+y la presencia de los 31 participantes, se juegan **diez rondas seguidas en la misma sala** (una
+palabra por ronda de 30 s, los 30 envíos por ronda, cierre y archivo del anfitrión; la primera
+ronda con 15 aciertos al primer intento y 15 con un reintento previo), el **jugador 31 recibe
+`LIVE_ROOM_FULL`**, una palabra repetida se rechaza con `LIVE_WORD_ALREADY_USED`, una ronda once con
+`LIVE_ROUNDS_EXHAUSTED` y el fin de partida descarga el **ranking acumulado** y borra todo. Son 872
+afirmaciones: butacas distintas (0..29), cero membresías duplicadas, cada comprobante puntuado una
+sola vez por ronda, cada ronda archivada en su índice con sus 30 comprobantes, sala/código/índice
+inexistentes después del borrado y 0 B guardados. Toda espera tiene vencimiento, así que la corrida
+no puede quedar colgada.
 
 ```bash
 node scripts/load-live-lobby.mjs --help       # uso
@@ -516,42 +544,49 @@ Dos corridas completas (repetible: mismos conteos, tiempos con variación normal
 
 | Medición en el emulador | Corrida 1 | Corrida 2 |
 | --- | --- | --- |
-| afirmaciones | 170/170 | 170/170 |
-| ingreso `joinRoom` p50 / p95 (30 en paralelo) | 387 / 894 ms | 368 / 750 ms |
-| presencia de los 31 | 120 ms | 99 ms |
-| ronda (inicio + 30 envíos con reintentos) | 1 384 ms | 1 401 ms |
-| corrida completa | 3 324 ms | 3 183 ms |
+| afirmaciones | 872/872 | 872/872 |
+| ingreso `joinRoom` p50 / p95 (30 en paralelo) | 395 / 698 ms | 440 / 862 ms |
+| presencia de los 31 | 111 ms | 97 ms |
+| diez rondas (apertura + 30 envíos + cierre + archivo) | 14 988 ms | 15 202 ms |
+| corrida completa | 16 828 ms | 17 242 ms |
 | conexiones simultáneas del SDK (pico) | 32 de 100 | 32 de 100 |
-| guardado en el punto máximo | 23,9 kB de 1 GB (0,0024 %) | 24,0 kB (0,0024 %) |
+| guardado en el punto máximo (10 rondas) | 37,3 kB de 1 GB (0,0037 %) | 37,2 kB (0,0037 %) |
+| archivo de las diez rondas | 14,7 kB | 14,7 kB |
 | guardado después de terminar y borrar | 0 B | 0 B |
-| descarga medida (contenido por partida) | 3 411 kB | 3 109 kB |
-| descarga con sobrecarga ×2 | 6 817 kB | 6 212 kB |
-| partidas de 1 ronda por mes con 10 GB | ~1 467 | ~1 609 |
+| descarga **medida** de la partida de 10 rondas | 6 678 kB | 7 222 kB |
+| descarga por ronda (medida) | 401 kB | 402 kB |
+| descarga con sobrecarga ×2 | 13 355 kB | 14 443 kB |
+| partidas de 10 rondas por mes con 10 GB | ~748 | ~692 |
+
+Una tercera corrida (mismo árbol) dio 872/872 afirmaciones, 7 289 kB de contenido, 14 577 kB con
+×2, 686 juegos/mes y 37,3 kB de guardado pico: la parte de las rondas es estable (401,6–401,8 kB
+por ronda) y la variación viene del fan-out de ingreso y presencia (2,6–3,3 MB).
 
 **Método.** (a) Conexiones: se cuentan las instancias de app del SDK vivas a la vez; cada una
 abre su propia conexión de Realtime Database (anfitrión + 30 jugadores + 1 pantalla = 32).
 (b) Guardado: tamaño JSON de `rooms/<sala>` + `roomCodes/<código>` + `hostRooms/<anfitrión>/<sala>`
-leídos con el bypass del dueño, en el punto máximo y después del borrado. (c) Descarga: el arnés
-de pruebas envuelve `onValue` y `get` del SDK y suma los bytes JSON de **cada valor entregado** en
-cada ruta que el cliente realmente abre (`subscribeLobby`: meta + miembros + presencia;
-`round/public`; `round/receipts` del anfitrión; comprobante y membresía propios del jugador, más
-las lecturas de una vez), con **×2 de sobrecarga conservadora** de protocolo; queda fuera TLS,
-el apretado, los reintentos de red y el costo de la descarga del propio ranking. El término
-dominante es el fan-out de miembros y presencia (≈3 MB), no la ronda (≈119 kB).
+leídos con el bypass del dueño, en el punto más alto (con la ronda viva, al final de la décima) y
+después del borrado. (c) Descarga: el arnés de pruebas envuelve `onValue` y `get` del SDK y suma
+los bytes JSON de **cada valor entregado** en cada ruta que el cliente realmente abre
+(`subscribeLobby`: meta + miembros + presencia; `round/public`; `rounds` —el ranking acumulado—
+para todos los roles; `round/receipts` del anfitrión; comprobante y membresía propios del jugador,
+más las lecturas de una vez), con **×2 de sobrecarga conservadora** de protocolo; queda fuera TLS,
+el apretado, los reintentos de red y el costo de la descarga del propio ranking. Los términos
+dominantes de la partida son el ranking acumulado reenviado completo en cada ronda (≈2,4 MB), el
+fan-out de presencia (≈1,8 MB) y el de miembros (≈0,6–1,2 MB); la ronda en sí cuesta ≈317 kB de
+`round/public` y ≈717 kB de comprobantes al anfitrión.
 
-**Pronóstico: 30 conectados × 10 preguntas × 30 s.** La ronda de 30 s no escribe nada por segundo
-(el reloj lo calcula el cliente, S7) y la presencia es por evento, así que se midió **una ronda
-real** con envíos inmediatos y se multiplicó ×10 (no se duerme 30 s por ronda).
+**Sin extrapolación.** Las diez rondas se juegan de verdad en una sola sala: no se multiplica una
+ronda por diez ni se duerme 30 s por ronda. La duración de 30 s no escribe nada por segundo (el
+reloj lo calcula el cliente, S7), así que alargarla sólo alarga la ventana, no los bytes. El tope
+de diez rondas y la palabra única son reglas del servidor, no una convención del cliente: la ronda
+once y la palabra repetida se rechazan (el script lo comprueba contra el emulador).
 
-| Juego de 10 rondas de 30 s | Contenido | Con ×2 | Juegos/mes con 10 GB | Guardado pico |
-| --- | --- | --- | --- | --- |
-| A) una sala, 10 rondas (extrapolado) | 4,2–4,5 MB | 8,4–9,0 MB | ~1 100–1 200 | 100–101 kB (0,010 % de 1 GB) |
-| B) reglas de hoy: 1 ronda por sala ⇒ 10 salas | 31–34 MB | 62–68 MB | ~146–160 | 239–240 kB (0,024 %) si las 10 salas vivieran a la vez; borrando cada una, 24 kB |
-
-Las reglas actuales permiten **una sola ronda por sala** (el script lo comprueba: el segundo
-`startRound` se rechaza con `LIVE_PERMISSION_DENIED`), así que hoy un juego de 10 preguntas son
-diez salas (variante B); la variante A necesita una decisión de reglas/diseño en T7, no un cambio
-de esta herramienta.
+**Por qué el acumulado se reenvía completo.** Cada ronda archivada es un hijo nuevo de
+`rooms/<sala>/rounds` y Realtime Database entrega el nodo entero a cada oyente cuando cambia; con
+diez rondas y 31 clientes eso son ≈2,4 MB de la partida. Una optimización posible es escuchar cada
+índice por separado cuando exista una API estable de descubrimiento de índices; no se hizo para no
+agregar estado frágil al cliente.
 
 **Límites de esta evidencia.** Son mediciones del emulador: la latencia **no** es la de una red
 real y los bytes son de contenido, no la descarga facturada. No hay teléfonos, Wi-Fi ni hardware
@@ -576,8 +611,8 @@ presencia y membresías al ingresar.
   no es anti-abuso global contra muchas identidades ni reemplaza App Check.
 - Una butaca por UID **por sala**; el aislamiento entre salas es de datos (un jugador de una sala no
   lee ni escribe otra), no una regla de "una sola sala activa por persona".
-- No hay rondas, puntajes, temporizador ni respuestas: el estado de la sala sólo distingue `LOBBY`
-  y `GAME_CANCELLED`.
+- El estado de la sala sólo distingue `LOBBY` y `GAME_CANCELLED`: las rondas viven en
+  `round/` (la viva) y `rounds/<0..9>/` (las archivadas), no en `meta/status`.
 - El proveedor Google real y el bootstrap del UID real son un paso humano posterior (ver
   «Modo público»): en el emulador se sigue probando con la credencial falsa. No se probó OAuth
   real ni Safari/hardware.

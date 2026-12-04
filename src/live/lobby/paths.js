@@ -15,6 +15,7 @@ export const LIVE_SCHEMA = Object.freeze({
 	viewer: "jla.live.viewer.v1",
 	presence: "jla.live.presence.v1",
 	ban: "jla.live.ban.v1",
+	roundArchive: "jla.live.round-archive.v1",
 });
 
 /** Fixed admission table: thirty player seats, numbered 0..29. */
@@ -50,6 +51,12 @@ export const HOST_ROOM_SWEEP_LIMIT = 10;
 /** Bounded retries when another player takes the seat we tried. */
 export const JOIN_ATTEMPTS = 12;
 
+/**
+ * Tope de rondas por sala (S13). Diez palabras, una por ronda: el tablero aprobado tiene diez
+ * y cada palabra se usa una sola vez. El servidor repite el tope en la regla de apertura.
+ */
+export const MAX_ROUNDS_PER_ROOM = 10;
+
 /** Bounded retries when a generated six-digit code already points at another room. */
 export const CODE_COLLISION_RETRIES = 5;
 
@@ -84,6 +91,10 @@ const CODE_PATTERN = /^[0-9]{6}$/;
 const CONNECTION_ID_PATTERN = /^c[0-3]$/;
 const VIEWER_SLOT_PATTERN = /^[0-2]$/;
 const SEAT_PATTERN = /^(?:[0-9]|[12][0-9])$/;
+/** Índices de ronda archivada: 0..9, o sea el tope de `MAX_ROUNDS_PER_ROOM`. */
+const ROUND_INDEX_PATTERN = /^[0-9]$/;
+/** Palabra anunciada en mayúsculas: el mismo patrón que exige la regla del servidor. */
+const ROUND_WORD_PATTERN = /^[A-Z]{2,20}$/;
 
 export function isRoomId(value) {
 	return typeof value === "string" && ROOM_ID_PATTERN.test(value);
@@ -103,6 +114,17 @@ export function isConnectionId(value) {
 
 export function isSeat(value) {
 	return typeof value === "string" ? SEAT_PATTERN.test(value) : Number.isInteger(value) && value >= 0 && value < SEAT_CAPACITY;
+}
+
+/** Índice de ronda archivada: entero 0..9 o su texto (el servidor usa hijos 0..9). */
+export function isRoundIndex(value) {
+	if (typeof value === "number") return Number.isInteger(value) && value >= 0 && value < MAX_ROUNDS_PER_ROOM;
+	return typeof value === "string" && ROUND_INDEX_PATTERN.test(value);
+}
+
+/** Palabra anunciada válida para el servidor (mayúsculas sin acentos, 2 a 20 letras). */
+export function isRoundWord(value) {
+	return typeof value === "string" && ROUND_WORD_PATTERN.test(value);
 }
 
 /** Cupo de pantalla pública: 0..2, como texto (los hijos de las reglas son exactos). */
@@ -193,6 +215,59 @@ export function bansPath(roomId) {
 export function banPath(roomId, uid, field) {
 	const base = `${bansPath(roomId)}/${required(uid, UID_PATTERN, "el jugador expulsado")}`;
 	return field === undefined ? base : `${base}/${required(field, /^[A-Za-z]{2,16}$/, "el campo de la expulsión")}`;
+}
+
+/** Ronda viva de la sala. Es una sola: la palabra siguiente sólo empieza cuando se archivó. */
+export function roundPath(roomId) {
+	return `${roomPath(roomId)}/round`;
+}
+
+export function roundPublicPath(roomId, field) {
+	const base = `${roundPath(roomId)}/public`;
+	return field === undefined ? base : `${base}/${required(field, /^[A-Za-z]{2,16}$/, "el campo de la ronda")}`;
+}
+
+export function roundPrivatePath(roomId, field) {
+	const base = `${roundPath(roomId)}/private`;
+	return field === undefined ? base : `${base}/${required(field, /^[A-Za-z0-9]{2,16}$/, "el campo privado de la ronda")}`;
+}
+
+export function roundAttemptsPath(roomId) {
+	return `${roundPath(roomId)}/attempts`;
+}
+
+export function roundReceiptsPath(roomId) {
+	return `${roundPath(roomId)}/receipts`;
+}
+
+/**
+ * Rondas ya jugadas: `rooms/<id>/rounds/<0..9>`. Cada índice guarda la palabra anunciada, los
+ * tiempos del servidor y la marca de recepción de cada jugador, y sólo se escribe una vez.
+ */
+export function roundsPath(roomId) {
+	return `${roomPath(roomId)}/rounds`;
+}
+
+export function roundArchivePath(roomId, index, field) {
+	const base = `${roundsPath(roomId)}/${required(String(index), ROUND_INDEX_PATTERN, "la ronda archivada")}`;
+	return field === undefined ? base : `${base}/${required(field, /^[A-Za-z]{2,16}$/, "el campo de la ronda archivada")}`;
+}
+
+export function roundArchiveReceiptsPath(roomId, index) {
+	return `${roundArchivePath(roomId, index)}/receipts`;
+}
+
+export function roundArchiveReceiptPath(roomId, index, uid) {
+	return `${roundArchiveReceiptsPath(roomId, index)}/${required(uid, UID_PATTERN, "el jugador")}`;
+}
+
+/** Palabras ya anunciadas en la sala: `<PALABRA> = true`, escritas una sola vez por el anfitrión. */
+export function usedWordsPath(roomId) {
+	return `${roomPath(roomId)}/usedWords`;
+}
+
+export function usedWordPath(roomId, word) {
+	return `${usedWordsPath(roomId)}/${required(word, ROUND_WORD_PATTERN, "la palabra anunciada")}`;
 }
 
 export function roomCodePath(code) {

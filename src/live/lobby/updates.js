@@ -6,7 +6,7 @@
 
 import { validateAlias, validateAvatar, validateTitle } from "./alias.js";
 import { validateCode } from "./alias.js";
-import { isConnectionId, isRoomId, isSeat, isUid, isViewerSlot } from "./paths.js";
+import { isConnectionId, isRoundIndex, isRoomId, isSeat, isUid, isViewerSlot } from "./paths.js";
 import {
 	BAN_FIELDS,
 	BOARD_FIELDS,
@@ -32,7 +32,13 @@ import {
 	roomCodePath,
 	roomMetaPath,
 	roomPath,
+	roundArchivePath,
+	roundArchiveReceiptPath,
+	roundPath,
+	roundPrivatePath,
+	roundPublicPath,
 	seatPath,
+	usedWordPath,
 	viewerPath,
 	viewerSlotPath,
 } from "./paths.js";
@@ -237,6 +243,58 @@ export function buildLockUpdate({ roomId, locked }) {
 	requireRoomId(roomId);
 	if (typeof locked !== "boolean") throw new TypeError("El bloqueo es verdadero o falso.");
 	return { [roomMetaPath(roomId, "locked")]: locked };
+}
+
+/**
+ * Apertura de una ronda: la ronda viva y la palabra marcada como usada en la **misma**
+ * escritura. El servidor exige la marca para aceptar la palabra y rechaza una repetida, así
+ * que una ronda nunca anuncia dos veces la misma palabra de la sala.
+ */
+export function buildRoundOpenUpdate({ roomId, round }) {
+	requireRoomId(roomId);
+	if (!round?.public || !round?.private) throw new TypeError("Falta la ronda preparada para abrir.");
+	const update = {};
+	for (const [field, value] of Object.entries(round.public)) update[roundPublicPath(roomId, field)] = value;
+	update[roundPublicPath(roomId, "openedAt")] = SERVER_TIMESTAMP;
+	update[roundPrivatePath(roomId, "answer0")] = round.private.answerKeys[0];
+	update[roundPrivatePath(roomId, "answer1")] = round.private.answerKeys.at(-1);
+	update[usedWordPath(roomId, round.public.target)] = true;
+	return update;
+}
+
+/** Cierre adelantado de la ronda viva: la marca la pone el servidor y corta los envíos. */
+export function buildRoundCloseUpdate({ roomId }) {
+	requireRoomId(roomId);
+	return { [roundPublicPath(roomId, "closedAt")]: SERVER_TIMESTAMP };
+}
+
+/**
+ * Archivo de la ronda que terminó: copia exacta de lo que el servidor ya validó
+ * (palabra, tiempos y marcas de recepción) y borrado de la ronda viva en una sola escritura.
+ * El servidor compara cada copia con su original y exige que la ronda desaparezca, así que
+ * no se puede inventar un comprobante ni archivar dos veces la misma ronda.
+ */
+export function buildRoundArchiveUpdate({ roomId, index, round, receipts }) {
+	requireRoomId(roomId);
+	if (!isRoundIndex(index)) throw new TypeError("El índice de la ronda archivada debe estar entre 0 y 9.");
+	if (!round || typeof round.target !== "string" || !Number.isSafeInteger(round.openedAt) || !Number.isSafeInteger(round.durationMs)) {
+		throw new TypeError("Falta la ronda terminada (palabra y tiempos del servidor) para archivar.");
+	}
+	const base = roundArchivePath(roomId, index);
+	const update = {
+		[`${base}/schema`]: "jla.live.round-archive.v1",
+		[`${base}/target`]: round.target,
+		[`${base}/openedAt`]: round.openedAt,
+		[`${base}/durationMs`]: round.durationMs,
+		[roundPath(roomId)]: null,
+	};
+	for (const [uid, receipt] of Object.entries(receipts ?? {})) {
+		if (!isUid(uid)) throw new TypeError("El comprobante archivado tiene un jugador inválido.");
+		const receivedAt = receipt?.receivedAt;
+		if (!Number.isSafeInteger(receivedAt)) throw new TypeError("El comprobante archivado no tiene una marca de recepción del servidor.");
+		update[roundArchiveReceiptPath(roomId, index, uid)] = receivedAt;
+	}
+	return update;
 }
 
 /**

@@ -53,6 +53,7 @@ export {
 	HOST_ROOM_SWEEP_LIMIT,
 	JOIN_ATTEMPTS,
 	LIVE_SCHEMA,
+	MAX_ROUNDS_PER_ROOM,
 	MEMBER_FIELDS,
 	PRESENCE_CONNECTION_IDS,
 	PRESENCE_FIELDS,
@@ -77,6 +78,8 @@ export {
 	isCode,
 	isConnectionId,
 	isRoomId,
+	isRoundIndex,
+	isRoundWord,
 	isSeat,
 	isUid,
 	isViewerSlot,
@@ -87,8 +90,19 @@ export {
 	roomCodePath,
 	roomMetaPath,
 	roomPath,
+	roundArchivePath,
+	roundArchiveReceiptPath,
+	roundArchiveReceiptsPath,
+	roundAttemptsPath,
+	roundPath,
+	roundPrivatePath,
+	roundPublicPath,
+	roundReceiptsPath,
+	roundsPath,
 	seatPath,
 	seatsPath,
+	usedWordPath,
+	usedWordsPath,
 	viewerPath,
 	viewerSlotPath,
 	viewerSlotsPath,
@@ -120,10 +134,13 @@ export {
 	buildReleaseViewerUpdate,
 	buildRoomCreateUpdate,
 	buildRoomDeleteUpdate,
+	buildRoundArchiveUpdate,
+	buildRoundCloseUpdate,
+	buildRoundOpenUpdate,
 	buildStaleCodeAttemptDeleteUpdate,
 	buildViewerUpdate,
 } from "./updates.js";
-export { RANKING_CSV_COLUMNS, buildRankingCsv, normalizeRanking } from "./ranking.js";
+export { RANKING_CSV_COLUMNS, buildCumulativeRanking, buildRankingCsv, normalizeRanking } from "./ranking.js";
 export { createJoinQrDataUrl, createJoinQrSvg, joinUrlFor, projectorUrlFor, readQrFromImageData } from "./qr.js";
 export { liveRoomLinks } from "./links.js";
 export { lobbyCopy } from "./copy.js";

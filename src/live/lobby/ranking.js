@@ -5,6 +5,11 @@
 // comparten empate. Los alias son texto de otras personas: una celda que empiece con
 // `=`, `+`, `-`, `@`, tabulación o retorno se prefija con `'` para que la planilla no la
 // ejecute como fórmula, y las comillas/comas/saltos se citan según RFC 4180.
+//
+// S13: con rondas seguidas el puntaje de cada jugador es el acumulado de sus comprobantes
+// del servidor (`cumulativeScores`), no el de una sola palabra.
+
+import { cumulativeScores } from "../round/model.js";
 
 export const RANKING_CSV_COLUMNS = Object.freeze(["posicion", "alias", "puntaje"]);
 
@@ -24,8 +29,10 @@ function normalizeScore(score) {
  */
 export function normalizeRanking(entries) {
 	const rows = (Array.isArray(entries) ? entries : []).map((entry) => ({
+		uid: typeof entry?.uid === "string" ? entry.uid : "",
 		alias: typeof entry?.alias === "string" ? entry.alias : "",
 		score: normalizeScore(entry?.score),
+		rounds: Number.isInteger(entry?.rounds) && entry.rounds >= 0 ? entry.rounds : 0,
 	}));
 	rows.sort((left, right) => {
 		if (right.score !== left.score) return right.score - left.score;
@@ -44,6 +51,22 @@ function csvCell(value) {
 	const raw = String(value ?? "");
 	const safe = FORMULA_LEAD.test(raw) ? `'${raw}` : raw;
 	return NEEDS_QUOTES.test(safe) ? `"${safe.replace(/"/gu, '""')}"` : safe;
+}
+
+/**
+ * Ranking acumulado de la partida (S13): cada integrante del roster con la suma de sus
+ * comprobantes archivados, sus rondas contestadas y la posición de competencia (1, 2, 2, 4).
+ * Quien no respondió aparece con 0 puntos: nunca desaparece de la lista ni del CSV.
+ */
+export function buildCumulativeRanking({ archives, roster } = {}) {
+	const totals = new Map(cumulativeScores(archives).map((entry) => [entry.uid, entry]));
+	const rows = (Array.isArray(roster) ? roster : []).map((person) => ({
+		uid: typeof person?.uid === "string" ? person.uid : "",
+		alias: typeof person?.alias === "string" ? person.alias : "",
+		score: totals.get(person?.uid)?.score ?? 0,
+		rounds: totals.get(person?.uid)?.rounds ?? 0,
+	}));
+	return normalizeRanking(rows);
 }
 
 /** CSV completo del ranking, con BOM y encabezado fijo. Nunca toca la red. */

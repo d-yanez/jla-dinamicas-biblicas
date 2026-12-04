@@ -7,24 +7,28 @@
 //   1. el anfitrión crea la sala con el tablero aprobado;
 //   2. 30 jugadores entran en paralelo con `joinRoom`, cada uno con su sesión anónima;
 //   3. se registra una pantalla pública y la presencia de los 31 participantes;
-//   4. se juega una ronda completa de sopa de letras: los 30 responden, con una mezcla de
-//      aciertos al primer intento y de un reintento tras una selección incorrecta;
-//   5. el anfitrión arma el ranking (descarga) y borra la partida con `deleteRoom`.
+//   4. se juegan diez rondas seguidas en la misma sala (S13): una palabra por ronda de 30 s,
+//      los 30 responden en cada ronda (en la primera, 15 con un reintento tras fallar), y el
+//      anfitrión cierra y archiva cada ronda para anunciar la siguiente;
+//   5. el anfitrión arma el ranking acumulado de las diez rondas (descarga) y borra la
+//      partida con `deleteRoom`.
 //
 // Qué afirma (si algo falla, el script sale con código distinto de cero):
 //   - 30 butacas distintas (0..29), 30 membresías y cero duplicados;
 //   - el jugador 31 recibe `LIVE_ROOM_FULL` (cupo atómico del servidor);
 //   - cada comprobante se puntúa una vez y un segundo envío no vuelve a puntuar;
-//   - una segunda ronda en la misma sala es rechazada (`LIVE_PERMISSION_DENIED`);
+//   - cada ronda se archiva en su índice con los 30 comprobantes y la ronda viva desaparece;
+//   - una palabra repetida se rechaza (`LIVE_WORD_ALREADY_USED`) y la ronda once también
+//     (`LIVE_ROUNDS_EXHAUSTED`);
 //   - tras terminar y borrar: sala, código e índice del anfitrión desaparecen, no queda
 //     nada bajo `rooms`, `roomCodes` ni `hostRooms`, y el guardado de esa partida es 0 B.
 //
 // Qué mide (evidencia de cuotas Spark):
 //   (a) conexiones simultáneas del SDK: cuántas instancias de app hay vivas a la vez;
 //   (b) bytes guardados en el punto máximo (sala + código + índice) y 0 B tras el borrado;
-//   (c) descarga estimada por partida: bytes de contenido de cada valor entregado a cada
-//       listener/lectura que el cliente realmente abre, con un factor de sobrecarga
-//       declarado; más el pronóstico de un juego de 10 rondas de 30 s con 30 conectados.
+//   (c) descarga **medida** de la partida completa de diez rondas: bytes de contenido de cada
+//       valor entregado a cada listener/lectura que el cliente realmente abre, con un factor
+//       de sobrecarga declarado. No hay extrapolación: las diez rondas se juegan de verdad.
 //
 // Límites deliberados:
 //   - Corre ÚNICAMENTE con los emuladores locales: proyecto exacto `demo-jla-live-lobby`,
@@ -54,8 +58,8 @@ import { prepareBoardArtifact } from "../src/live/lobby/board.js";
 import { createLiveClient } from "../src/live/lobby/client.js";
 import { LIVE_DEMO_PROJECT_ID, LIVE_EMULATOR_PORTS } from "../src/live/lobby/config.js";
 import { LIVE_ERROR } from "../src/live/lobby/errors.js";
-import { AVATAR_IDS, SEAT_CAPACITY } from "../src/live/lobby/paths.js";
-import { buildRankingCsv } from "../src/live/lobby/ranking.js";
+import { AVATAR_IDS, MAX_ROUNDS_PER_ROOM, SEAT_CAPACITY } from "../src/live/lobby/paths.js";
+import { buildCumulativeRanking, buildRankingCsv } from "../src/live/lobby/ranking.js";
 import { prepareRound, ROUND_MIN_DURATION_MS } from "../src/live/round/model.js";
 import {
 	approvedSetup,
@@ -77,8 +81,8 @@ const PLAYERS = SEAT_CAPACITY;
 const RETRY_PLAYERS = 15;
 /** Duración de la ronda pedida por el usuario: 30 s (el mínimo editable es 10 s). */
 const ROUND_DURATION_MS = 30_000;
-/** Rondas del pronóstico: 10 preguntas con 30 conectados. */
-const FORECAST_ROUNDS = 10;
+/** Rondas jugadas en la misma sala (S13): las diez palabras del tablero aprobado. */
+const ROUNDS = MAX_ROUNDS_PER_ROOM;
 /** Enfriamiento de reglas entre dos intentos de la misma identidad (1 s) + margen. */
 const RETRY_COOLDOWN_MS = 1_200;
 /** Sobrecarga conservadora del protocolo: ×2 sobre el contenido medido. */
@@ -137,10 +141,11 @@ const HELP = [
 	"  --help            esta ayuda.",
 	"",
 	"Escenario: anfitrión crea la sala, 30 jugadores entran en paralelo (`joinRoom`), una",
-	"pantalla pública, presencia de los 31, una ronda de sopa de 30 s con los 30 envíos, el",
-	"jugador 31 rechazado con LIVE_ROOM_FULL, y fin de partida con descarga del ranking y",
-	"borrado total (sala + código + índice). Mide conexiones simultáneas, bytes guardados y",
-	"descarga estimada por partida; pronostica un juego de 10 rondas de 30 s.",
+	"pantalla pública, presencia de los 31, diez rondas seguidas de 30 s en la misma sala (una",
+	"palabra por ronda, los 30 envíos por ronda, cierre y archivo del anfitrión), el jugador 31",
+	"rechazado con LIVE_ROOM_FULL, y fin de partida con el ranking acumulado, su descarga y el",
+	"borrado total (sala + código + índice). Mide conexiones simultáneas, bytes guardados por",
+	"ronda y la descarga real de la partida completa: no extrapola rondas.",
 	"",
 	"Sólo loopback y proyecto demo-jla-live-lobby. Nunca Firebase real, nunca despliegue.",
 ].join("\n");
@@ -275,6 +280,8 @@ function attachListeners(client, role, roomId, state, report) {
 	stops.push(client.subscribeLobby(roomId, (value) => { state.lobby = value; }, onError));
 	stops.push(client.subscribeServerOffset(() => {}, onError));
 	stops.push(client.subscribeRound(roomId, (value) => { state.round = value; }, onError));
+	// Ranking parcial entre rondas: la pantalla real lo escucha para todos los roles (S13).
+	stops.push(client.subscribeRoundArchives(roomId, (value) => { state.archives = value ?? {}; }, onError));
 	if (role === "admin") {
 		stops.push(client.subscribeRoundReceipts(roomId, (value) => { state.receipts = value ?? {}; }, onError));
 	}
@@ -343,9 +350,6 @@ async function runScenario(meter) {
 		const setup = approvedSetup();
 		const prepared = prepareBoardArtifact(setup);
 		if (!prepared.ok) throw new Error(prepared.error);
-		const wordId = setup.words[0].id;
-		const plan = prepareRound({ board: prepared.board, wordId, durationMs: ROUND_DURATION_MS });
-		if (!plan.ok) throw new Error(plan.error);
 		ok(ROUND_DURATION_MS >= ROUND_MIN_DURATION_MS, `la ronda de ${ROUND_DURATION_MS} ms respeta el mínimo editable (${ROUND_MIN_DURATION_MS} ms)`);
 
 		// (1) Anfitrión y sala.
@@ -446,14 +450,13 @@ async function runScenario(meter) {
 		const lobbyStored = await readStoredBytes({ roomId, code, hostUid });
 		const beforeRound = meter.totals();
 
-		// (4) Una ronda completa de sopa: los 30 responden.
-		stage.name = "ronda";
-		const roundStartedAt = Date.now();
-		const roundPublic = await deadline(() => host.startRound(roomId, { wordId, durationMs: ROUND_DURATION_MS }), "el inicio de la ronda");
-		equal(roundPublic.durationMs, ROUND_DURATION_MS, "la ronda dura 30 s");
-		ok(Number.isFinite(roundPublic.openedAt), "el servidor fija el inicio de la ronda");
-		const correct = parseSelection(plan.private.answerKeys[0]);
-		const wrong = wrongSelection(plan.private.answerKeys);
+		// (4) Diez rondas seguidas en la misma sala (S13): una palabra por ronda, 30 s cada una y
+		// los 30 envíos apenas se anuncia la palabra. El anfitrión cierra y archiva la ronda para
+		// pasar a la siguiente; el tiempo lo sigue marcando el servidor.
+		stage.name = "rondas";
+		const words = await deadline(() => host.listRoundWords(roomId), "las palabras del tablero aprobado");
+		equal(words.length, ROUNDS, `el tablero aprobado tiene ${ROUNDS} palabras`);
+		ok(words.every((word) => word.used === false), "todavía no hay palabras usadas");
 
 		const answer = (player, selection) =>
 			deadline(
@@ -476,77 +479,143 @@ async function runScenario(meter) {
 			}
 			return submitted;
 		};
+		const cooldown = () =>
+			deadline(
+				() => new Promise((resolve) => setTimeout(resolve, RETRY_COOLDOWN_MS)),
+				"el enfriamiento entre intentos",
+				READ_TIMEOUT_MS,
+			);
 
-		// Primera oleada en paralelo: 15 aciertos y 15 selecciones incorrectas.
-		const firstWave = await Promise.all(joins.map(async (player, index) => {
-			const retry = index % 2 === 1;
-			const selection = retry ? wrong : correct;
-			const submitted = await answer(player, selection);
-			return { player, retry, submitted };
-		}));
-		for (const entry of firstWave) {
-			if (entry.retry) {
-				equal(entry.submitted.accepted, false, `el jugador ${entry.player.index + 1} no obtiene comprobante con una selección incorrecta`);
-				ok(entry.submitted.receipt === undefined, "una selección incorrecta no escribe comprobante");
+		const rounds = [];
+		let peakStored = lobbyStored;
+		const roundsStartedAt = Date.now();
+		for (const [index, source] of words.entries()) {
+			stage.name = `ronda ${index + 1} de ${ROUNDS}`;
+			const planned = prepareRound({ board: prepared.board, wordId: source.wordId, durationMs: ROUND_DURATION_MS });
+			if (!planned.ok) throw new Error(planned.error);
+			const correct = parseSelection(planned.private.answerKeys[0]);
+			const roundStartedAt = Date.now();
+			const roundPublic = await deadline(
+				() => host.startRound(roomId, { wordId: source.wordId, durationMs: ROUND_DURATION_MS }),
+				`el inicio de la ronda ${index + 1}`,
+			);
+			equal(roundPublic.durationMs, ROUND_DURATION_MS, `la ronda ${index + 1} dura 30 s`);
+			equal(roundPublic.target, planned.public.target, `la ronda ${index + 1} anuncia la palabra elegida`);
+			ok(Number.isFinite(roundPublic.openedAt), `el servidor fija el inicio de la ronda ${index + 1}`);
+			await cooldown(); // Enfriamiento por identidad del servidor entre rondas.
+
+			if (index === 0) {
+				// Primera ronda con mezcla: 15 aciertos y 15 reintentos tras una selección incorrecta.
+				const wrong = wrongSelection(planned.private.answerKeys);
+				const firstWave = await Promise.all(joins.map(async (player) => {
+					const retry = player.index % 2 === 1;
+					const submitted = await answer(player, retry ? wrong : correct);
+					return { player, retry, submitted };
+				}));
+				for (const entry of firstWave) {
+					if (entry.retry) {
+						equal(entry.submitted.accepted, false, `el jugador ${entry.player.index + 1} no obtiene comprobante con una selección incorrecta`);
+						ok(entry.submitted.receipt === undefined, "una selección incorrecta no escribe comprobante");
+					} else {
+						equal(entry.submitted.accepted, true, `el jugador ${entry.player.index + 1} acierta al primer intento`);
+					}
+				}
+				const retries = firstWave.filter((entry) => entry.retry);
+				equal(retries.length, RETRY_PLAYERS, `hay ${RETRY_PLAYERS} jugadores con reintento`);
+				await cooldown();
+				const secondWave = await Promise.all(retries.map(async (entry) => ({
+					player: entry.player,
+					submitted: await answerUntilCredited(entry.player, correct),
+				})));
+				for (const entry of secondWave) {
+					equal(entry.submitted.accepted, true, `el jugador ${entry.player.index + 1} acierta al reintentar`);
+					equal(entry.submitted.alreadyCredited, false, `el comprobante del jugador ${entry.player.index + 1} es nuevo`);
+				}
+				// Un segundo envío del que ya tiene comprobante no vuelve a puntuar.
+				const repeat = await answer(joins[0], correct);
+				equal(repeat.accepted, true, "reenviar la respuesta correcta no falla");
+				equal(repeat.alreadyCredited, true, "el comprobante ya estaba registrado: no se puntúa dos veces");
 			} else {
-				equal(entry.submitted.accepted, true, `el jugador ${entry.player.index + 1} acierta al primer intento`);
+				const submitted = await Promise.all(joins.map((player) => answerUntilCredited(player, correct)));
+				equal(submitted.filter((entry) => entry.accepted).length, PLAYERS, `los ${PLAYERS} jugadores responden la ronda ${index + 1}`);
+			}
+
+			await waitFor(
+				() => Object.keys(hostState.receipts ?? {}).length === PLAYERS,
+				{ label: `los ${PLAYERS} comprobantes de la ronda ${index + 1}`, timeout: 30_000 },
+			);
+			const receipts = hostState.receipts ?? {};
+			equal(Object.keys(receipts).length, PLAYERS, `la ronda ${index + 1} tiene exactamente ${PLAYERS} comprobantes`);
+			equal(Object.keys(receipts).sort(), joins.map((join) => join.joined.uid).sort(), "cada jugador tiene su comprobante y ninguno sobra");
+			for (const receipt of Object.values(receipts)) {
+				const calculated = host.roundScore(roundPublic, receipt);
+				ok(calculated.ok === true, `el comprobante de la ronda ${index + 1} se puntúa una vez`);
+				ok(calculated.score >= 500 && calculated.score <= 1000, "el puntaje del servidor queda entre 500 y 1000");
+			}
+			// Guardado real con la ronda viva: el pico de la partida, medido (no extrapolado).
+			const stored = await readStoredBytes({ roomId, code, hostUid });
+			if (stored.total > peakStored.total) peakStored = stored;
+
+			const closed = await deadline(() => host.closeRound(roomId), `el cierre de la ronda ${index + 1}`);
+			ok(Number.isFinite(closed.closedAt), `el cierre de la ronda ${index + 1} lo marca el servidor`);
+			const archived = await deadline(() => host.archiveRound(roomId), `el archivo de la ronda ${index + 1}`);
+			equal(archived.index, index, `la ronda ${index + 1} se archiva en su índice`);
+			equal(archived.receipts, PLAYERS, `el archivo guarda los ${PLAYERS} comprobantes de la ronda ${index + 1}`);
+			equal(
+				await deadline(() => ownerGet(`rooms/${roomId}/round`), "la ronda viva (dueño)", READ_TIMEOUT_MS),
+				null,
+				`la ronda ${index + 1} ya no vive en la sala`,
+			);
+			rounds.push({ index, word: roundPublic.target, ms: Date.now() - roundStartedAt });
+			if (index === 0) {
+				// La misma palabra no se anuncia dos veces en la sala.
+				const repeated = await deadline(
+					() => host.startRound(roomId, { wordId: source.wordId, durationMs: ROUND_DURATION_MS }),
+					"la palabra ya jugada",
+				).then(() => null, (error) => error);
+				equal(repeated?.code, LIVE_ERROR.wordAlreadyUsed, `la palabra repetida se rechaza con ${LIVE_ERROR.wordAlreadyUsed}`);
 			}
 		}
-		// Reintento de los que fallaron: la regla exige ≥1 s entre intentos de la misma identidad.
-		const retries = firstWave.filter((entry) => entry.retry);
-		equal(retries.length, RETRY_PLAYERS, `hay ${RETRY_PLAYERS} jugadores con reintento`);
-		await deadline(() => new Promise((resolve) => setTimeout(resolve, RETRY_COOLDOWN_MS)), "el enfriamiento entre intentos", READ_TIMEOUT_MS);
-		const secondWave = await Promise.all(retries.map(async (entry) => ({
-			player: entry.player,
-			submitted: await answerUntilCredited(entry.player, correct),
-		})));
-		for (const entry of secondWave) {
-			equal(entry.submitted.accepted, true, `el jugador ${entry.player.index + 1} acierta al reintentar`);
-			equal(entry.submitted.alreadyCredited, false, `el comprobante del jugador ${entry.player.index + 1} es nuevo`);
-		}
+		timings.roundsMs = Date.now() - roundsStartedAt;
+		equal(rounds.length, ROUNDS, `se jugaron las ${ROUNDS} rondas de la sala`);
 
-		stage.name = "comprobantes";
-		await waitFor(
-			() => Object.keys(hostState.receipts ?? {}).length === PLAYERS,
-			{ label: "los 30 comprobantes de la ronda", timeout: 30_000 },
+		// Tope de rondas: con las diez palabras archivadas, la sala no abre una ronda once.
+		stage.name = "tope de rondas";
+		const exhausted = await deadline(
+			() => host.startRound(roomId, { wordId: words[0].wordId, durationMs: ROUND_DURATION_MS }),
+			"la ronda once",
+		).then(() => null, (error) => error);
+		equal(exhausted?.code, LIVE_ERROR.roundsExhausted, `una ronda once se rechaza con ${LIVE_ERROR.roundsExhausted}`);
+		equal(
+			(await deadline(() => host.listRoundWords(roomId), "las palabras restantes")).filter((word) => word.used === false).length,
+			0,
+			"no quedan palabras disponibles",
 		);
-		const receipts = hostState.receipts ?? {};
-		equal(Object.keys(receipts).length, PLAYERS, "hay exactamente 30 comprobantes");
-		equal(Object.keys(receipts).sort(), joins.map((join) => join.joined.uid).sort(), "cada jugador tiene su comprobante y ninguno sobra");
-		const scores = new Map();
-		for (const [uid, receipt] of Object.entries(receipts)) {
-			const calculated = host.roundScore(roundPublic, receipt);
-			ok(calculated.ok === true, `el comprobante de ${uid} se puntúa una vez`);
-			ok(calculated.score >= 500 && calculated.score <= 1000, "el puntaje del servidor queda entre 500 y 1000");
-			scores.set(uid, calculated.score);
-		}
-		// Un segundo envío del que ya tiene comprobante no vuelve a puntuar.
-		const repeat = await answer(joins[0], correct);
-		equal(repeat.accepted, true, "reenviar la respuesta correcta no falla");
-		equal(repeat.alreadyCredited, true, "el comprobante ya estaba registrado: no se puntúa dos veces");
-		timings.roundMs = Date.now() - roundStartedAt;
-		const afterRound = meter.totals();
-		const roundDownload = diffTotals(beforeRound, afterRound);
-		// Ingreso + presencia: todo lo entregado antes del corte de la ronda.
-		const sessionDownload = { bytes: beforeRound.bytes, events: beforeRound.events };
-
-		// (5) Punto máximo de datos guardados y evidencia de una sola ronda por sala.
-		stage.name = "estado máximo";
-		const roundNode = await deadline(() => ownerGet(`rooms/${roomId}/round`), "la lectura de la ronda (dueño)", READ_TIMEOUT_MS);
-		const peakStored = await readStoredBytes({ roomId, code, hostUid });
-		ok(peakStored.total > lobbyStored.total, "el guardado crece al jugar la ronda");
-		const secondRound = await deadline(() => host.startRound(roomId, { wordId, durationMs: ROUND_DURATION_MS }), "el segundo inicio de ronda")
-			.then(() => null, (error) => error);
-		ok(Boolean(secondRound), "una segunda ronda en la misma sala no se inicia");
-		equal(secondRound?.code, LIVE_ERROR.permissionDenied, `la segunda ronda se rechaza con ${LIVE_ERROR.permissionDenied}`);
 		ok(listenerErrors.length === 0, `ningún listener de la partida falló (${listenerErrors.join("; ")})`);
 
-		// (6) Fin de partida: descargar el ranking y borrar todo (S12).
+		// (5) Descarga medida de la partida completa y punto máximo de datos guardados.
+		stage.name = "estado máximo";
+		const afterGame = meter.totals();
+		const gameDownload = diffTotals(beforeRound, afterGame);
+		// Ingreso + presencia: todo lo entregado antes del corte de la primera ronda.
+		const sessionDownload = { bytes: beforeRound.bytes, events: beforeRound.events };
+		ok(peakStored.total > lobbyStored.total, "el guardado crece al jugar las rondas");
+		const archives = await deadline(() => ownerGet(`rooms/${roomId}/rounds`), "el archivo de rondas (dueño)", READ_TIMEOUT_MS);
+		equal(Object.keys(archives ?? {}).length, ROUNDS, `quedaron las ${ROUNDS} rondas archivadas`);
+
+		// (6) Fin de partida: ranking acumulado, descarga y borrado total (S12/S13).
 		stage.name = "fin y borrado";
 		const deleteStartedAt = Date.now();
 		const roster = hostState.lobby?.roster ?? [];
 		equal(roster.length, PLAYERS, "el anfitrión ve los 30 jugadores en el roster");
-		const csv = buildRankingCsv(roster.map((person) => ({ alias: person.alias, score: scores.get(person.uid) ?? 0 })));
+		const ranking = buildCumulativeRanking({ archives, roster });
+		equal(ranking.length, PLAYERS, "el ranking acumulado tiene una fila por jugador");
+		for (const row of ranking) {
+			ok(row.score >= 500 * ROUNDS && row.score <= 1000 * ROUNDS, `el acumulado de ${row.alias} suma las ${ROUNDS} rondas`);
+			equal(row.rounds, ROUNDS, `el ranking de ${row.alias} cuenta las ${ROUNDS} rondas`);
+		}
+		ok(ranking.every((row, index) => index === 0 || ranking[index - 1].score >= row.score), "el ranking acumulado viene de mayor a menor");
+		const csv = buildRankingCsv(ranking);
 		const csvLines = csv.replace(/^\uFEFF/u, "").split("\r\n");
 		equal(csvLines.length, PLAYERS + 1, "el ranking descargado tiene encabezado y 30 filas");
 		ok(csv.startsWith("\uFEFF"), "el CSV del ranking lleva BOM para la planilla");
@@ -592,18 +661,26 @@ async function runScenario(meter) {
 				lobbyParts: lobbyStored,
 				peak: peakStored.total,
 				peakParts: peakStored,
-				roundNode: jsonBytes(roundNode),
+				archivesNode: jsonBytes(archives),
 				afterDelete: afterDelete.total,
 				residual,
 			},
 			download: {
 				session: sessionDownload,
-				round: roundDownload,
+				game: gameDownload,
 				total: { bytes: downloadTotal.bytes, events: downloadTotal.events },
 				byRole: byRole(downloadTotal),
 				paths: downloadTotal.paths,
 			},
-			counts: { players: PLAYERS, seats: seatEntries.length, members: memberUids.length, presence: PLAYERS + 1, receipts: Object.keys(receipts).length },
+			counts: {
+				players: PLAYERS,
+				seats: seatEntries.length,
+				members: memberUids.length,
+				presence: PLAYERS + 1,
+				rounds: rounds.length,
+				receiptsPerRound: PLAYERS,
+				archivedRounds: Object.keys(archives ?? {}).length,
+			},
 		};
 	} finally {
 		await disposeAll(clients);
@@ -614,48 +691,31 @@ async function runScenario(meter) {
 }
 
 // ---------------------------------------------------------------------------
-// Pronóstico de cuotas
+// Resumen medido
 // ---------------------------------------------------------------------------
 
 /**
- * Traduce la medición de una ronda a las dos formas de un juego de 10 preguntas:
- * A) extrapolado (una sala, 10 rondas reusando la membresía) y B) lo que las reglas de
- * hoy permiten (una sola ronda por sala ⇒ 10 salas, con su ingreso y presencia).
- * No se duerme 30 s por ronda: el reloj de la ronda es del servidor y no hay tráfico
- * periódico (S7); la duración sólo alarga la ventana, no los bytes.
+ * Resumen de la partida **medida**: diez rondas reales en una sola sala. No se extrapola
+ * ninguna ronda: el contenido es el que el medidor contó y el guardado es el pico leído del
+ * servidor con la ronda viva. Sólo se agrega el factor de sobrecarga declarado (protocolo,
+ * TLS y apretado) para comparar con la cuota de descarga de Spark.
  */
-function buildForecast(metrics) {
-	const session = metrics.download.session.bytes;
-	const round = metrics.download.round.bytes;
-	const single = session + round;
-	const tenRoundsOneRoom = session + FORECAST_ROUNDS * round;
-	const tenRooms = FORECAST_ROUNDS * single;
-	const gamesPerMonth = (perGame) => Math.floor(SPARK.downloadedBytesPerMonth / perGame);
-	const storedOneRoomTenRounds = metrics.stored.lobbyParts.total + FORECAST_ROUNDS * metrics.stored.roundNode;
-	const storedTenRooms = FORECAST_ROUNDS * metrics.stored.peak;
+function summarize(metrics) {
+	const content = metrics.download.session.bytes + metrics.download.game.bytes;
+	const withOverhead = content * OVERHEAD_FACTOR;
+	const rounds = Math.max(1, metrics.counts.rounds);
 	return {
 		overheadFactor: OVERHEAD_FACTOR,
-		single: {
-			content: single,
-			withOverhead: single * OVERHEAD_FACTOR,
-			gamesPerMonth: gamesPerMonth(single * OVERHEAD_FACTOR),
-		},
-		tenRoundsOneRoom: {
-			content: tenRoundsOneRoom,
-			withOverhead: tenRoundsOneRoom * OVERHEAD_FACTOR,
-			gamesPerMonth: gamesPerMonth(tenRoundsOneRoom * OVERHEAD_FACTOR),
-			stored: storedOneRoomTenRounds,
-		},
-		tenRooms: {
-			content: tenRooms,
-			withOverhead: tenRooms * OVERHEAD_FACTOR,
-			gamesPerMonth: gamesPerMonth(tenRooms * OVERHEAD_FACTOR),
-			stored: storedTenRooms,
-		},
+		rounds: metrics.counts.rounds,
+		content,
+		withOverhead,
+		gamesPerMonth: Math.floor(SPARK.downloadedBytesPerMonth / withOverhead),
+		perRound: Math.round(metrics.download.game.bytes / rounds),
+		storedPeak: metrics.stored.peak,
 	};
 }
 
-function printReport(metrics, forecast) {
+function printReport(metrics, measured) {
 	const lines = [];
 	lines.push("");
 	lines.push("== Carga del lobby en vivo (emuladores locales; nunca Firebase real) ==");
@@ -666,56 +726,47 @@ function printReport(metrics, forecast) {
 	lines.push(`  30 de 30 butacas distintas (0..29) · 0 membresías duplicadas · 1 pantalla pública (cupo 0)`);
 	lines.push(`  presencia: ${metrics.counts.presence} conexiones registradas (30 jugadores + 1 pantalla; el anfitrión no registra presencia)`);
 	lines.push(`  jugador 31: ${LIVE_ERROR.roomFull}`);
-	lines.push(`  ronda: ${metrics.counts.receipts} comprobantes, 15 al primer intento y 15 tras un reintento; 1 ronda por sala (2.ª rechazada: ${LIVE_ERROR.permissionDenied})`);
-	lines.push(`  fin de partida: ranking CSV de ${metrics.counts.players} filas, borrado total, 0 B guardados`);
+	lines.push(`  rondas: ${metrics.counts.rounds} seguidas en la misma sala, ${ROUND_DURATION_MS / 1000} s cada una y ${metrics.counts.receiptsPerRound} comprobantes por ronda`);
+	lines.push(`  archivo: ${metrics.counts.archivedRounds} rondas archivadas (${kB(metrics.stored.archivesNode)} en el punto máximo); palabra repetida y ronda once rechazadas`);
+	lines.push(`  fin de partida: ranking acumulado en CSV de ${metrics.counts.players} filas, borrado total, 0 B guardados`);
 	lines.push("");
 	lines.push("tiempos del emulador (no son latencia de red real)");
 	lines.push(`  ingreso (joinRoom, 30 en paralelo): p50 ${ms(metrics.timings.join.p50)} · p95 ${ms(metrics.timings.join.p95)} · mín ${ms(metrics.timings.join.min)} · máx ${ms(metrics.timings.join.max)}`);
 	lines.push(`  sesiones de los 30 jugadores: ${ms(metrics.timings.sessionsMs)} · ingreso total: ${ms(metrics.timings.joinMs)} · presencia (31): ${ms(metrics.timings.presenceMs)}`);
-	lines.push(`  ronda (inicio + 30 envíos + reintentos): ${ms(metrics.timings.roundMs)} · borrado: ${ms(metrics.timings.deleteMs)} · total: ${ms(metrics.timings.totalMs)}`);
+	lines.push(`  ${metrics.counts.rounds} rondas (apertura + 30 envíos + cierre + archivo): ${ms(metrics.timings.roundsMs)} · borrado: ${ms(metrics.timings.deleteMs)} · total: ${ms(metrics.timings.totalMs)}`);
 	lines.push("");
 	lines.push("cuotas Spark (100 conexiones simultáneas · 1 GB guardado · 10 GB/mes descargados)");
 	lines.push(`  (a) conexiones simultáneas del SDK: pico ${metrics.connections.peak} de ${SPARK.connections} (${percent(metrics.connections.peak, SPARK.connections)})`);
 	lines.push(`      ${metrics.connections.steady} sostenidas durante la partida (anfitrión + 30 jugadores + 1 pantalla); cada app del SDK abre su propia conexión`);
-	lines.push(`  (b) guardado en el punto máximo: ${kB(metrics.stored.peak)} de 1 GB (${percent(metrics.stored.peak, SPARK.storedBytes)})`);
+	lines.push(`  (b) guardado en el punto máximo: ${kB(metrics.stored.peak)} de 1 GB (${percent(metrics.stored.peak, SPARK.storedBytes)}, medido)`);
 	lines.push(`      sala ${kB(metrics.stored.peakParts.room)} · código ${kB(metrics.stored.peakParts.roomCode)} · índice ${kB(metrics.stored.peakParts.hostRoom)} · sala en el vestíbulo ${kB(metrics.stored.lobby)}`);
 	lines.push(`      tras terminar y borrar: ${metrics.stored.afterDelete} B (S12)`);
 	lines.push(`      resto no-partida: ${metrics.stored.residual.codeAttempts} codeAttempts + ${metrics.stored.residual.codeClaims} codeClaims = ${kB(metrics.stored.residual.bytes)} (se descartan con el intento vencido)`);
-	lines.push(`  (c) descarga estimada de una partida de 1 ronda: ${kB(metrics.download.total.bytes)} de contenido`);
-	lines.push(`      ingreso + presencia ${kB(metrics.download.session.bytes)} · ronda ${kB(metrics.download.round.bytes)} · ${metrics.download.total.events} valores entregados`);
+	lines.push(`  (c) descarga medida de la partida completa (${measured.rounds} rondas, no extrapolada): ${kB(metrics.download.total.bytes)} de contenido`);
+	lines.push(`      ingreso + presencia ${kB(metrics.download.session.bytes)} · las ${measured.rounds} rondas ${kB(metrics.download.game.bytes)} (${kB(measured.perRound)} por ronda) · ${metrics.download.total.events} valores entregados`);
 	lines.push(`      por rol: ${metrics.download.byRole.map((role) => `${role.label} ${kB(role.bytes)} (${role.events})`).join(" · ")}`);
 	const shorten = (path) => path.replace(metrics.roomId, "<sala>").replace(metrics.code, "<código>").replace(metrics.hostUid, "<anfitrión>");
 	const topPaths = metrics.download.paths.slice(0, 6).filter((entry) => entry.bytes > 0);
 	lines.push(`      rutas que más descargan: ${topPaths.map((entry) => `${shorten(entry.path) || "(raíz)"} [${entry.label}/${entry.kind}] ${kB(entry.bytes)}`).join(" · ")}`);
-	lines.push(`      SIN protocolo, TLS ni apretado: ×${forecast.overheadFactor} conservador ⇒ ${kB(forecast.single.withOverhead)} por partida`);
-	lines.push(`      partidas de 1 ronda por mes con 10 GB: ${forecast.single.gamesPerMonth}`);
-	lines.push("");
-	lines.push(`pronóstico: 30 conectados × 10 preguntas × 30 s (una palabra por ronda)`);
-	lines.push(`  supuesto: la ronda de 30 s no escribe nada por segundo (el reloj lo calcula el cliente, S7);`);
-	lines.push(`  la presencia es por evento. Se midió 1 ronda real con envíos inmediatos y se multiplicó ×${FORECAST_ROUNDS}.`);
-	lines.push(`  A) extrapolado en una sala (10 rondas reusando membresía): ${kB(forecast.tenRoundsOneRoom.content)} de contenido ×${forecast.overheadFactor} = ${kB(forecast.tenRoundsOneRoom.withOverhead)} ⇒ ${forecast.tenRoundsOneRoom.gamesPerMonth} juegos/mes`);
-	lines.push(`     guardado pico estimado: ${kB(forecast.tenRoundsOneRoom.stored)} (${percent(forecast.tenRoundsOneRoom.stored, SPARK.storedBytes)} de 1 GB)`);
-	lines.push(`  B) reglas de hoy (1 ronda por sala ⇒ 10 salas con su ingreso y presencia): ${kB(forecast.tenRooms.content)} ×${forecast.overheadFactor} = ${kB(forecast.tenRooms.withOverhead)} ⇒ ${forecast.tenRooms.gamesPerMonth} juegos/mes`);
-	lines.push(`     guardado pico si las 10 salas vivieran a la vez: ${kB(forecast.tenRooms.stored)} (${percent(forecast.tenRooms.stored, SPARK.storedBytes)} de 1 GB); borrando cada una, el pico real es 1 sala`);
+	lines.push(`      SIN protocolo, TLS ni apretado: ×${measured.overheadFactor} conservador ⇒ ${kB(measured.withOverhead)} por partida de ${measured.rounds} rondas`);
+	lines.push(`      partidas de ${measured.rounds} rondas por mes con 10 GB: ${measured.gamesPerMonth}`);
+	lines.push(`  (d) la ronda de ${ROUND_DURATION_MS / 1000} s no escribe nada por segundo: el reloj lo calcula el cliente y la duración sólo alarga la ventana (S7)`);
 	lines.push("");
 	lines.push(`datos: ${JSON.stringify({
 		sala: metrics.roomId,
 		codigo: metrics.code,
 		verificaciones: metrics.checks,
+		rondas: measured.rounds,
 		joinP50: Math.round(metrics.timings.join.p50),
 		joinP95: Math.round(metrics.timings.join.p95),
 		conexionesPico: metrics.connections.peak,
 		guardadoPico: metrics.stored.peak,
 		guardadoTrasBorrar: metrics.stored.afterDelete,
-		descargaUnaRonda: metrics.download.total.bytes,
-		descargaUnaRondaConSobrecarga: forecast.single.withOverhead,
-		partidasUnaRondaMes: forecast.single.gamesPerMonth,
-		descargaDiezRondas: forecast.tenRoundsOneRoom.content,
-		descargaDiezRondasConSobrecarga: forecast.tenRoundsOneRoom.withOverhead,
-		juegosDiezRondasMes: forecast.tenRoundsOneRoom.gamesPerMonth,
-		juegosDiezRondasMesDiezSalas: forecast.tenRooms.gamesPerMonth,
-		guardadoDiezRondas: forecast.tenRoundsOneRoom.stored,
-		guardadoDiezSalas: forecast.tenRooms.stored,
+		descargaPartidaDiezRondas: metrics.download.total.bytes,
+		descargaPartidaDiezRondasConSobrecarga: measured.withOverhead,
+		partidasDiezRondasMes: measured.gamesPerMonth,
+		descargaPorRonda: measured.perRound,
+		archivoRondas: metrics.stored.archivesNode,
 		totalMs: metrics.timings.totalMs,
 	})}`);
 	console.log(lines.join("\n"));
@@ -738,9 +789,9 @@ async function main() {
 			`"node ../../scripts/load-live-lobby.mjs"`,
 		].join(" ");
 		console.log(`plan: anfitrión + ${PLAYERS} jugadores (paralelo) + 1 pantalla pública + 1 jugador rechazado`);
-		console.log(`ronda: 1 ronda de ${ROUND_DURATION_MS / 1000} s (mínimo editable ${ROUND_MIN_DURATION_MS / 1000} s), ${PLAYERS} envíos con ${RETRY_PLAYERS} reintentos`);
-		console.log(`pronóstico: ${FORECAST_ROUNDS} rondas de ${ROUND_DURATION_MS / 1000} s con ${PLAYERS} conectados`);
-		console.log(`mediciones: conexiones del SDK, bytes guardados (antes/después del borrado), descarga por listener ×${OVERHEAD_FACTOR}`);
+		console.log(`rondas: ${ROUNDS} seguidas en la misma sala, ${ROUND_DURATION_MS / 1000} s cada una (mínimo editable ${ROUND_MIN_DURATION_MS / 1000} s), ${PLAYERS} envíos por ronda`);
+		console.log(`primera ronda con ${RETRY_PLAYERS} reintentos; las otras ${ROUNDS - 1} con envío directo tras el enfriamiento de 1 s`);
+		console.log(`mediciones reales (sin extrapolar): conexiones del SDK, bytes guardados por ronda y tras el borrado, descarga medida de la partida ×${OVERHEAD_FACTOR}`);
 		console.log(`vencimientos: llamada ${CALL_TIMEOUT_MS} ms, ingreso ${JOIN_TIMEOUT_MS} ms, corrida ${RUN_DEADLINE_MS} ms`);
 		console.log(`comando exacto: ${command}`);
 		return EXIT_OK;
@@ -764,8 +815,7 @@ async function main() {
 	const meter = createDownloadMeter();
 	const metrics = await runScenario(meter);
 	clearTimeout(watchdog);
-	const forecast = buildForecast(metrics);
-	printReport(metrics, forecast);
+	printReport(metrics, summarize(metrics));
 	return EXIT_OK;
 }
 
