@@ -15,6 +15,7 @@ import {
 	BAN_FIELDS,
 	BOARD_FIELDS,
 	CODE_FIELDS,
+	FOUND_MAX_COUNT,
 	HINT_MAX_CELLS,
 	HOST_BOARD_FIELDS,
 	LIVE_SCHEMA,
@@ -45,6 +46,7 @@ import {
 	roundHintPath,
 	roundPath,
 	roundPrivateCellPath,
+	roundFoundPath,
 	roundPrivatePath,
 	roundPublicPath,
 	roundRevealPath,
@@ -320,7 +322,7 @@ export function buildRoundOpenUpdate({ roomId, round }) {
 	update[roundPrivatePath(roomId, "answer0")] = round.private.answerKeys[0];
 	update[roundPrivatePath(roomId, "answer1")] = round.private.answerKeys.at(-1);
 	// Celdas privadas de la palabra (S17): el servidor valida contra esta lista cada celda de la
-	// pista de mitad de ronda. Son tan privadas como la solución: los participantes no las leen.
+	// pista de los últimos segundos. Son tan privadas como la solución: no las leen los jugadores.
 	for (const [index, cell] of (round.private.cells ?? []).entries()) {
 		if (!Number.isInteger(cell) || cell < 0 || cell >= LIVE_BOARD_SIZE * LIVE_BOARD_SIZE || index >= LIVE_MAX_WORD_LENGTH) {
 			throw new TypeError("La ronda preparada tiene celdas privadas inválidas.");
@@ -332,9 +334,10 @@ export function buildRoundOpenUpdate({ roomId, round }) {
 }
 
 /**
- * Pista de mitad de ronda (S17): una o dos celdas de la palabra con la marca del servidor en
- * la misma escritura. El servidor exige la mitad del tiempo cumplida, como máximo esas dos
- * hojas, una sola escritura y que cada celda sea una celda de la solución privada.
+ * Pista de los últimos segundos (S17, momento de S29): una o dos celdas de la palabra con la
+ * marca del servidor en la misma escritura. El servidor exige que falten cinco segundos o menos,
+ * como máximo esas dos hojas, una sola escritura y que cada celda sea una celda de la solución
+ * privada.
  */
 export function buildHintUpdate({ roomId, cells }) {
 	requireRoomId(roomId);
@@ -353,6 +356,19 @@ export function buildHintUpdate({ roomId, cells }) {
 export function buildRoundCloseUpdate({ roomId }) {
 	requireRoomId(roomId);
 	return { [roundPublicPath(roomId, "closedAt")]: SERVER_TIMESTAMP };
+}
+
+/**
+ * Cuántos la encontraron (S27): un solo entero en la ronda pública, sin nombres ni respuestas.
+ * El servidor exige que sea el anfitrión dueño y autorizado, que la ronda siga abierta, que sea
+ * un entero de 0 a 30 y que nunca baje.
+ */
+export function buildFoundUpdate({ roomId, count }) {
+	requireRoomId(roomId);
+	if (!Number.isInteger(count) || count < 0 || count > FOUND_MAX_COUNT) {
+		throw new TypeError(`El contador de encontrados debe ser un entero entre 0 y ${FOUND_MAX_COUNT}.`);
+	}
+	return { [roundFoundPath(roomId)]: count };
 }
 
 /**

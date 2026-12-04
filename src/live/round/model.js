@@ -52,7 +52,7 @@ export function answerCells(answerKey, size = LIVE_BOARD_SIZE) {
 }
 
 /**
- * Pista de mitad de ronda (S17): una o dos celdas de la palabra, separadas entre sí por al
+ * Pista de los últimos segundos (S17, momento de S29): una o dos celdas de la palabra, separadas entre sí por al
  * menos una letra, elegidas con el generador aleatorio que se inyecte (así la prueba es
  * determinista). Nunca devuelve la palabra entera: con tres letras o menos la pista es una
  * sola celda, y dos celdas consecutivas no valen porque se leería un fragmento contiguo.
@@ -95,7 +95,7 @@ export function prepareRound({ board, wordId, durationMs = ROUND_DEFAULT_DURATIO
   return {
     ok: true,
     public: { schema: ROUND_SCHEMA, grid: board.grid, size: LIVE_BOARD_SIZE, target: word, durationMs },
-    // `cells` son las celdas de la palabra en orden: la pista de mitad de ronda sólo puede
+    // `cells` son las celdas de la palabra en orden: la pista sólo puede
     // publicar celdas de esta lista privada (las reglas del servidor la comparan una a una).
     private: { answerKeys: keys, cells },
   };

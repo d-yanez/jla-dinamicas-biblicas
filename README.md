@@ -315,16 +315,24 @@ que una pantalla recargada —con un UID anónimo nuevo— no quede sin cupo.
    privadas: sólo la ubicación que el anfitrión revela cuando la palabra ya terminó.
 4. El anfitrión elige una de las diez palabras y fija la duración (60 segundos iniciales,
    editable entre 10 y 600 antes de empezar). **Iniciar ronda** bloquea ingresos nuevos sin opción de reabrir esa sala y publica
-   sólo la cuadrícula y la palabra objetivo, nunca semilla ni soluciones. En el jugador, arrastrá
-   desde la primera letra hasta la última, o seleccionalas una a una; podés ajustar el zoom.
+   sólo la cuadrícula y la palabra objetivo, nunca semilla ni soluciones. En el jugador, tocá una
+   letra para elegirla y tocála otra vez para quitarla; si preferís, arrastrá desde la primera
+   letra hasta la última y la línea se elige completa. Nada se envía al tocar: cuando la
+   selección esté lista pulsá **Confirmar** (queda deshabilitado sin selección) y **Limpiar**
+   borra lo elegido. Si las letras elegidas no forman una línea recta contigua, la app lo dice
+   («Las letras elegidas no forman una línea recta.») y no envía nada. Podés ajustar el zoom.
    Una respuesta incorrecta permite reintentar sin descuento, con un intento por segundo por
    identidad verificado por las reglas del emulador. Una respuesta correcta obtiene un único
    comprobante por identidad y ronda: el tiempo del servidor decide el puntaje con
    `100 + round(900 × tiempo restante / duración)`, es decir 1000 al abrir la palabra y 100 al
-   borde del cierre (S18). El
-   anfitrión ve el puntaje derivado; el proyector sólo ve el tablero, el tiempo y el ranking
-   acumulado. No se escribe una cuenta atrás cada segundo. Tras recargar, la misma identidad
-   conserva su comprobante.
+   borde del cierre (S18). Un acierto **no** termina la ronda: los demás pueden seguir buscando
+   la misma palabra hasta que se acabe el tiempo o el anfitrión cierre, y cada uno suma con su
+   propio tiempo restante. El teléfono del que acierta lo dice («¡Correcto! +N puntos · los demás
+   siguen buscando») y el anfitrión y la pantalla pública muestran cuántos la encontraron; ese
+   contador es un solo entero publicado por el anfitrión, sin nombres ni respuestas. El
+   anfitrión ve el puntaje derivado; el proyector sólo ve el tablero, el tiempo, el contador y el
+   ranking acumulado. No se escribe una cuenta atrás cada segundo. Tras recargar, la misma
+   identidad conserva su comprobante.
 5. **Rondas seguidas (S13).** Cuando la ronda termina —reloj del servidor o **Terminar la ronda
    ahora**— el anfitrión pulsa **Siguiente palabra**: la ronda se archiva como copia exacta de lo
    que el servidor validó (palabra, tiempos y marcas de recepción) y se borra la ronda viva en una
@@ -358,14 +366,15 @@ que una pantalla recargada —con un UID anónimo nuevo— no quede sin cupo.
    clásicos, y el logo del encabezado no navega mientras se está en una ruta de jugador o de
    pantalla pública. El anfitrión conserva su **Volver al inicio**.
 
-9. **Pista de mitad de ronda (S17).** Pasada la mitad del tiempo, el navegador del anfitrión
+9. **Pista de los últimos segundos (S17, S29).** Cuando quedan cinco segundos, el navegador del anfitrión
    publica solo —una única escritura, no una por segundo (S7)— una o dos celdas de la palabra
    elegidas al azar y separadas entre sí por al menos una letra; con palabras de tres letras o
    menos publica una sola celda, y nunca la palabra entera. Las celdas quedan marcadas en el
    tablero de los teléfonos que no la encontraron y en la pantalla pública, con un borde
    punteado propio, distinto del de la solución revelada. El servidor sólo acepta la escritura
-   del anfitrión dueño y autorizado, sólo desde `openedAt + durationMs / 2`, como máximo dos
-   celdas, cada una de la lista privada de celdas de esa palabra, y una sola vez por ronda. La
+   del anfitrión dueño y autorizado, sólo desde `openedAt + durationMs - 5000` (los últimos cinco
+   segundos), como máximo dos celdas, cada una de la lista privada de celdas de esa palabra, y
+   una sola vez por ronda. La
    pista vive dentro de la ronda viva, así que desaparece cuando empieza la palabra siguiente;
    no reabre intentos ni cambia puntajes. El temporizador se agenda con el reloj del servidor y
    se re-evalúa al reconectar.
@@ -374,7 +383,7 @@ que una pantalla recargada —con un UID anónimo nuevo— no quede sin cupo.
    pantalla pública una grande; el anfitrión no la tiene. Se calcula en el navegador con el
    `openedAt`/`durationMs` que el servidor ya publicó: encoge y pasa de amarillo a naranja y a
    rojo con el tiempo que queda, parpadea más rápido en los últimos cinco segundos y termina en
-   brasa con humo; se enciende un instante cuando aparece la pista de mitad de ronda y al acertar
+   brasa con humo; se enciende un instante cuando aparece la pista de los últimos segundos y al acertar
    el jugador. No escribe nada en Firebase ni pide datos por segundo (S7): un solo bucle de
    animación de CSS y propiedades personalizadas se detiene al terminar la ronda o al cerrar la
    vista. Con «reducir movimiento» (`prefers-reduced-motion`) no hay parpadeo, destello ni
@@ -384,8 +393,8 @@ que una pantalla recargada —con un UID anónimo nuevo— no quede sin cupo.
    Web Audio API un motivo original de tres notas ascendentes (menos de un segundo, sin archivos
    de audio ni red), aparece un confeti de DOM/CSS con «¡Correcto! +N» y, donde el equipo lo
    soporte (Android; iPhone no tiene `navigator.vibrate`), vibra un instante. Al fallar suena sólo
-   una nota grave, corta y suave, sin castigo. El `AudioContext` se crea dentro del toque de la
-   selección, que es lo que iOS exige para dejar sonar. El botón 🔇/🔊 de 44 px silencia sonido y
+   una nota grave, corta y suave, sin castigo. El `AudioContext` se crea dentro del toque de
+   **Confirmar**, que es lo que iOS exige para dejar sonar. El botón 🔇/🔊 de 44 px silencia sonido y
    vibración y se recuerda en ese navegador (`localStorage`, clave `jla.v2.live.feedback.muted`).
    La pantalla pública y el anfitrión nunca reproducen este audio; la música de fondo de S14 no
    cambia.

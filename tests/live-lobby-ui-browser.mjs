@@ -273,11 +273,12 @@ try {
 		}
 		await admin.setViewportSize({ width: 1100, height: 900 });
 	});
-	await step("ronda local anuncia una palabra sin enviar soluciones y acredita sólo la respuesta correcta", async () => {
+	await step("ronda local: el jugador elige y deselecciona y sólo envía con «Confirmar» (S26)", async () => {
 		const chosen = Object.values(expectedBoard.placements)[0];
 		const direction = (await import("../src/core/sopa.js")).directionById(chosen.direction);
-		const end = { row: chosen.start.row + direction.dr * (chosen.normalized.length - 1), col: chosen.start.col + direction.dc * (chosen.normalized.length - 1) };
 		await admin.locator("#round-word").selectOption(chosen.wordId);
+		// Tres minutos: la primera palabra recibe a dos jugadores, dos recargas y el contador.
+		await admin.locator("#round-duration").fill("180");
 		await admin.getByRole("button", { name: "Iniciar ronda" }).click();
 		await ana.page.locator("[data-round-target]").filter({ hasText: chosen.normalized }).waitFor();
 		await admin.getByRole("button", { name: "Ingreso cerrado durante la ronda" }).waitFor();
@@ -315,27 +316,63 @@ try {
 		assert.equal(publicRound.grid, expectedBoard.grid);
 		assert.equal(JSON.stringify(publicRound).includes("placements"), false);
 		const cell = (point) => ana.page.locator(`[data-round-cell="${point.row * 12 + point.col}"]`);
+		const confirm = ana.page.getByRole("button", { name: "Confirmar", exact: true });
+		const clear = ana.page.getByRole("button", { name: "Limpiar", exact: true });
+		// S26: tocar elige, volver a tocar deselecciona y nada sale hasta «Confirmar».
+		await confirm.waitFor({ state: "visible" });
+		assert.equal(await confirm.isDisabled(), true, "sin ninguna letra elegida no se puede confirmar");
+		assert.equal(await clear.isDisabled(), true, "sin selección no hay nada que limpiar");
+		const confirmBox = await confirm.boundingBox();
+		assert.ok(confirmBox.width >= 44 && confirmBox.height >= 44, `«Confirmar» es un objetivo de 44 px: ${confirmBox.width}x${confirmBox.height}`);
+		await cell({ row: 0, col: 0 }).click();
+		assert.equal(await cell({ row: 0, col: 0 }).getAttribute("aria-pressed"), "true", "la letra tocada queda seleccionada");
+		assert.equal(await ana.page.locator('[data-round-cell][aria-pressed="true"]').count(), 1);
+		assert.equal(await confirm.isEnabled(), true, "con una selección se habilita «Confirmar»");
+		assert.equal(await clear.isEnabled(), true);
+		await cell({ row: 0, col: 0 }).click();
+		assert.equal(await cell({ row: 0, col: 0 }).getAttribute("aria-pressed"), "false", "tocar de nuevo deselecciona la letra");
+		assert.equal(await confirm.isDisabled(), true, "sin selección vuelve a deshabilitarse");
+		// Una forma doblada no es una línea: se avisa y no se escribe ningún intento.
+		for (const point of [{ row: 0, col: 0 }, { row: 0, col: 1 }, { row: 1, col: 0 }]) await cell(point).click();
+		const attemptsBefore = fixtures.snapshotHash(await fixtures.ownerGet(`rooms/${roomId}/round/attempts/${anaUid}`));
+		await confirm.click();
+		await ana.page.locator("[data-round-feedback]").filter({ hasText: "no forman una línea recta" }).waitFor();
+		assert.equal(fixtures.snapshotHash(await fixtures.ownerGet(`rooms/${roomId}/round/attempts/${anaUid}`)), attemptsBefore, "una selección que no es recta no envía nada al servidor");
+		await clear.click();
+		assert.equal(await ana.page.locator('[data-round-cell][aria-pressed="true"]').count(), 0, "«Limpiar» quita toda la selección");
+		assert.equal(await confirm.isDisabled(), true);
+		// Una línea recta equivocada: se elige, se confirma y el servidor la rechaza.
 		await cell({ row: 0, col: 0 }).click();
 		await cell({ row: 0, col: 1 }).click();
+		await confirm.click();
 		await ana.page.locator("[data-round-feedback]").filter({ hasText: "No coincide" }).waitFor();
 		assert.equal(await ana.page.locator("[data-round-feedback]").getAttribute("data-feedback-kind"), "wrong", "el error tiene su propio tono suave");
 		assert.equal(await host.get(`rooms/${roomId}/round/receipts/${anaUid}`), null);
 		assert.equal((await host.get(`rooms/${roomId}/round/attempts/${anaUid}`)).answerKey, "r0c0-r0c1");
-		// S21: el confeti del acierto aparece en el DOM y se quita solo.
+		assert.equal(await ana.page.locator('[data-round-cell][aria-pressed="true"]').count(), 0, "tras confirmar la selección queda vacía");
+		// S21/S26: el acierto se confirma con la palabra completa elegida letra por letra.
 		const confettiAppears = ana.page.waitForSelector("[data-round-confetti]", { timeout: 15_000 });
 		await new Promise((done) => setTimeout(done, 1_100)); // Server-enforced per-UID cooldown, not a test retry.
-		await cell(chosen.start).click();
-		await cell(end).click();
+		const wordCells = Array.from({ length: chosen.normalized.length }, (_, step) => ({ row: chosen.start.row + direction.dr * step, col: chosen.start.col + direction.dc * step }));
+		for (const point of wordCells) await cell(point).click();
+		assert.equal(await ana.page.locator('[data-round-cell][aria-pressed="true"]').count(), wordCells.length, "toda la palabra queda marcada antes de confirmar");
+		await ana.page.screenshot({ path: "/tmp/jla-live-select-player-390x844.png", fullPage: false });
+		await confirm.click();
 		await ana.page.locator("[data-round-feedback]").filter({ hasText: /puntos/u }).waitFor();
 		const confetti = await confettiAppears;
 		assert.equal(await confetti.evaluate((node) => node.querySelectorAll("[data-confetti-piece]").length), 12, "el confeti es sólo DOM y CSS, sin librerías");
-		assert.match(await ana.page.locator("[data-round-feedback]").innerText(), /^¡Correcto! \+[0-9]+ puntos$/u, "el acierto muestra «¡Correcto! +N» con los puntos del servidor");
+		// S27: el acierto avisa que la ronda sigue para los demás.
+		assert.match(await ana.page.locator("[data-round-feedback]").innerText(), /^¡Correcto! \+[0-9]+ puntos · los demás siguen buscando$/u, "el acierto muestra «¡Correcto! +N puntos · los demás siguen buscando»");
 		assert.equal(await ana.page.locator("[data-round-feedback]").getAttribute("data-feedback-kind"), "correct");
 		await ana.page.screenshot({ path: "/tmp/jla-live-feedback-player-confetti-390x844.png", fullPage: true });
 		assert.equal(await ana.page.locator("[data-round-confetti]").count(), 1, "hay un solo confeti a la vez");
 		await ana.page.locator("[data-round-confetti]").waitFor({ state: "detached", timeout: 15_000 });
 		assert.equal(await ana.page.locator("[data-round-confetti]").count(), 0, "el confeti se quita solo");
 		assert.equal(Object.keys(await host.get(`rooms/${roomId}/round/receipts`)).length, 1);
+		// S27: el anfitrión publica el número y la pantalla pública lo ve sin leer comprobantes.
+		await admin.locator("[data-round-found]").filter({ hasText: "1 la encontraron" }).waitFor();
+		await projector.page.locator("[data-round-found]").filter({ hasText: "1 la encontraron" }).waitFor();
+		assert.equal(await fixtures.ownerGet(`rooms/${roomId}/round/public/found`), 1, "el contador publicado es un número");
 		await ana.page.screenshot({ path: "/tmp/jla-live-round-player.png", fullPage: true });
 		await ana.page.reload();
 		await ana.page.locator("[data-round-feedback]").filter({ hasText: /puntos/u }).waitFor();
@@ -346,6 +383,11 @@ try {
 		await admin.getByText("Administrador autorizado. Sala recuperada.", { exact: true }).waitFor();
 		await admin.locator("[data-round-target]").filter({ hasText: chosen.normalized }).waitFor();
 		assert.equal(await admin.getByRole("button", { name: "Iniciar ronda", exact: true }).isVisible(), false);
+	});
+	await step("S27: el segundo jugador también encuentra la palabra en la misma ronda y el contador llega a 2", async () => {
+		const chosen = Object.values(expectedBoard.placements)[0];
+		const direction = (await import("../src/core/sopa.js")).directionById(chosen.direction);
+		const wordCells = Array.from({ length: chosen.normalized.length }, (_, step) => ({ row: chosen.start.row + direction.dr * step, col: chosen.start.col + direction.dc * step }));
 		const brunoUid = await publicPlayerUid(bruno.page);
 		const first = bruno.page.locator('[data-round-cell="0"]');
 		const second = bruno.page.locator('[data-round-cell="1"]');
@@ -355,8 +397,32 @@ try {
 		await bruno.page.mouse.down();
 		await bruno.page.mouse.move(b.x + b.width / 2, b.y + b.height / 2, { steps: 3 });
 		await bruno.page.mouse.up();
+		// S26: el arrastre elige la línea completa y recién «Confirmar» la envía.
+		await bruno.page.getByRole("button", { name: "Confirmar", exact: true }).click();
 		await bruno.page.locator("[data-round-feedback]").filter({ hasText: "No coincide" }).waitFor();
-		assert.equal((await host.get(`rooms/${roomId}/round/attempts/${brunoUid}`)).answerKey, "r0c0-r0c1");
+		assert.equal((await host.get(`rooms/${roomId}/round/attempts/${brunoUid}`)).answerKey, "r0c0-r0c1", "el arrastre elegía la línea r0c0-r0c1 y «Confirmar» la envió");
+		assert.equal(await bruno.page.locator('[data-round-cell][aria-pressed="true"]').count(), 0);
+		// S27: el segundo jugador también encuentra la misma palabra en la misma ronda y suma
+		// menos puntos, porque el reloj del servidor le da menos tiempo restante (S18).
+		await new Promise((done) => setTimeout(done, 1_100)); // Enfriamiento por identidad del servidor.
+		for (const point of wordCells) await bruno.page.locator(`[data-round-cell="${point.row * 12 + point.col}"]`).click();
+		await bruno.page.getByRole("button", { name: "Confirmar", exact: true }).click();
+		await bruno.page.locator("[data-round-feedback]").filter({ hasText: "los demás siguen buscando" }).waitFor();
+		const roundReceipts = await host.get(`rooms/${roomId}/round/receipts`);
+		assert.deepEqual(Object.keys(roundReceipts).sort(), [anaUid, brunoUid].sort(), "los dos comprobantes de la misma ronda existen");
+		const { scoreReceipt } = await import("../src/live/round/model.js");
+		const roundTimes = await host.get(`rooms/${roomId}/round/public`);
+		const anaScore = scoreReceipt(roundTimes, roundReceipts[anaUid].receivedAt);
+		const brunoScore = scoreReceipt(roundTimes, roundReceipts[brunoUid].receivedAt);
+		assert.equal(anaScore.ok && brunoScore.ok, true, "los dos comprobantes caen dentro de la ventana");
+		assert.ok(anaScore.score > brunoScore.score, `el que llega después suma menos (${anaScore.score} > ${brunoScore.score})`);
+		await admin.locator("[data-round-found]").filter({ hasText: "2 la encontraron" }).waitFor();
+		await projector.page.locator("[data-round-found]").filter({ hasText: "2 la encontraron" }).waitFor();
+		assert.equal(await fixtures.ownerGet(`rooms/${roomId}/round/public/found`), 2, "el contador creció con el segundo acierto");
+		const publicFound = await fixtures.ownerGet(`rooms/${roomId}/round/public`);
+		assert.equal(JSON.stringify(publicFound).includes(anaUid), false, "el contador no expone identidades");
+		// Captura completa: el contador «2 la encontraron» vive arriba, junto al reloj.
+		await projector.page.screenshot({ path: "/tmp/jla-live-found-projector.png", fullPage: true });
 	});
 	await step("la ronda del jugador no desborda en 360x640 ni en 390x844", async () => {
 		for (const size of [{ width: 360, height: 640 }, { width: 390, height: 844 }]) {
@@ -418,7 +484,9 @@ try {
 		assert.match(flame.flicker, /^[0-9]+ms$/u);
 		// El fuego se recalcula con el reloj local: no hay ninguna escritura por segundo (S7).
 		const roundBefore = fixtures.snapshotHash(await fixtures.ownerGet(`rooms/${roomId}/round/hint`));
-		await new Promise((done) => setTimeout(done, 1_200));
+		// La primera palabra dura 180 s para recibir a los dos jugadores, así que el tamaño
+		// cuantizado a dos decimales necesita unos segundos para mostrar que encoge.
+		await new Promise((done) => setTimeout(done, 4_000));
 		const after = await ana.page.locator("[data-round-flame]").evaluate((node) => ({ scale: Number(node.style.getPropertyValue("--flame-scale")), stage: node.dataset.flameStage }));
 		if (after.stage !== "ember") assert.ok(after.scale < flame.scale, `el fuego encoge con el reloj local (${flame.scale} -> ${after.scale})`);
 		assert.equal(fixtures.snapshotHash(await fixtures.ownerGet(`rooms/${roomId}/round/hint`)), roundBefore, "el fuego no escribe nada en la base");
@@ -497,8 +565,10 @@ try {
 		assert.equal(await ana.page.locator("[data-reveal=true]").count(), 0, "la palabra nueva no hereda la solución anterior");
 		assert.equal(chosen.normalized === second.normalized, false);
 		await new Promise((done) => setTimeout(done, 1_100)); // Enfriamiento por identidad del servidor.
-		await ana.page.locator(`[data-round-cell="${second.start.row * 12 + second.start.col}"]`).click();
-		await ana.page.locator(`[data-round-cell="${end.row * 12 + end.col}"]`).click();
+		// S26: la palabra entera se elige letra por letra y se envía con «Confirmar».
+		const secondCells = Array.from({ length: second.normalized.length }, (_, step) => ({ row: second.start.row + direction.dr * step, col: second.start.col + direction.dc * step }));
+		for (const point of secondCells) await ana.page.locator(`[data-round-cell="${point.row * 12 + point.col}"]`).click();
+		await ana.page.getByRole("button", { name: "Confirmar", exact: true }).click();
 		await ana.page.locator("[data-round-feedback]").filter({ hasText: /puntos/u }).waitFor();
 		await admin.locator("[data-round-scores]").filter({ hasText: "Ana:" }).waitFor();
 		// L26: el acumulado del jugador incluye el puntaje ya acreditado de la ronda en curso.
@@ -516,9 +586,9 @@ try {
 		assert.match(await projector.page.locator("[data-round-ranking]").innerText(), new RegExp(`1\\. Ana · ${totalScore} puntos`, "u"));
 		await ana.page.screenshot({ path: "/tmp/jla-live-round-player-acumulado.png", fullPage: true });
 	});
-	await step("a mitad de ronda el teléfono que no respondió ve la pista sin ver la solución", async () => {
-		// S17: palabra corta (12 s) para que la mitad llegue a los 6 s. Bruno no respondió esta
-		// ronda, así que es quien tiene que ver la pista marcada con su propio estilo.
+	await step("en los últimos cinco segundos el teléfono que no respondió ve la pista sin ver la solución", async () => {
+		// S17/S29: palabra corta (12 s) para que los últimos cinco segundos lleguen a los 7 s.
+		// Bruno no respondió esta ronda, así que es quien tiene que ver la pista marcada.
 		const third = Object.values(expectedBoard.placements)[2];
 		const direction = (await import("../src/core/sopa.js")).directionById(third.direction);
 		const wordCells = Array.from({ length: third.normalized.length }, (_, index) => (third.start.row + direction.dr * index) * 12 + third.start.col + direction.dc * index);
@@ -529,13 +599,21 @@ try {
 		await admin.getByRole("button", { name: "Iniciar ronda" }).click();
 		await bruno.page.locator("[data-round-target]").filter({ hasText: third.normalized }).waitFor();
 		assert.equal(await bruno.page.locator("[data-hint=true]").count(), 0, "al abrir la palabra todavía no hay pista");
-		assert.equal(await fixtures.ownerGet(`rooms/${roomId}/round/hint`), null, "la pista no se escribe antes de la mitad");
+		assert.equal(await fixtures.ownerGet(`rooms/${roomId}/round/hint`), null, "la pista no se escribe antes de los últimos cinco segundos");
+		// S29: al abrir la palabra quedan más de cinco segundos, así que la pista no puede existir.
+		const openedRound = await fixtures.ownerGet(`rooms/${roomId}/round/public`);
+		const remainingAtOpen = openedRound.openedAt + openedRound.durationMs - Date.now();
+		assert.ok(remainingAtOpen > 5_000, `al abrir la ronda quedan más de cinco segundos (${remainingAtOpen} ms)`);
 		// Una sola escritura del anfitrión a mitad de ronda: el servidor la valida y el jugador la ve.
 		await bruno.page.waitForFunction((expected) => {
 			const marked = [...document.querySelectorAll("[data-round-cell]")]
 				.map((cell, index) => (cell.dataset.hint === "true" ? index : -1)).filter((index) => index >= 0);
 			return marked.length >= 1 && marked.length <= 2 && marked.every((index) => expected.includes(index));
 		}, wordCells, { timeout: 20_000 });
+		// S29: la pista aparece recién cuando faltan cinco segundos, no antes.
+		const hintedRound = await fixtures.ownerGet(`rooms/${roomId}/round/public`);
+		const remainingAtHint = hintedRound.openedAt + hintedRound.durationMs - Date.now();
+		assert.ok(remainingAtHint <= 5_500, `la pista aparece en los últimos cinco segundos (${remainingAtHint} ms)`);
 		const hintOnPlayer = await markedCells(bruno.page);
 		assert.ok(hintOnPlayer.length >= 1 && hintOnPlayer.length <= 2, `una o dos celdas marcadas: ${hintOnPlayer.join(", ")}`);
 		assert.equal(hintOnPlayer.every((index) => wordCells.includes(index)), true, "sólo celdas de la palabra anunciada");
@@ -544,7 +622,7 @@ try {
 			assert.ok(Math.abs(first - second) >= 2, "las dos celdas de la pista no son contiguas");
 		}
 		assert.equal(await bruno.page.locator("[data-reveal=true]").count(), 0, "la pista no es la solución revelada");
-		await bruno.page.locator("[data-round-hint-note]").filter({ hasText: "Pista de mitad de ronda" }).waitFor();
+		await bruno.page.locator("[data-round-hint-note]").filter({ hasText: "Pista de los últimos segundos" }).waitFor();
 		await projector.page.waitForFunction((expected) => {
 			const marked = [...document.querySelectorAll("[data-round-cell]")]
 				.map((cell, index) => (cell.dataset.hint === "true" ? index : -1)).filter((index) => index >= 0);
@@ -594,8 +672,10 @@ try {
 		await admin.getByRole("button", { name: "Iniciar ronda" }).click();
 		await ana.page.locator("[data-round-target]").filter({ hasText: fourth.normalized }).waitFor();
 		await new Promise((done) => setTimeout(done, 1_100)); // Enfriamiento por identidad del servidor.
-		await ana.page.locator(`[data-round-cell="${fourth.start.row * 12 + fourth.start.col}"]`).click();
-		await ana.page.locator(`[data-round-cell="${end.row * 12 + end.col}"]`).click();
+		// S26: también la última palabra se elige completa y se envía con «Confirmar».
+		const fourthCells = Array.from({ length: fourth.normalized.length }, (_, step) => ({ row: fourth.start.row + direction.dr * step, col: fourth.start.col + direction.dc * step }));
+		for (const point of fourthCells) await ana.page.locator(`[data-round-cell="${point.row * 12 + point.col}"]`).click();
+		await ana.page.getByRole("button", { name: "Confirmar", exact: true }).click();
 		await ana.page.locator("[data-round-feedback]").filter({ hasText: /puntos/u }).waitFor();
 		const livePoints = Number((await ana.page.locator("[data-round-feedback]").innerText()).match(/\+\s?([0-9]+)/u)[1]);
 		const finalTotal = totalScore + livePoints;
