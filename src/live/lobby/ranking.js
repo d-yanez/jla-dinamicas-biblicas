@@ -77,3 +77,45 @@ export function buildRankingCsv(entries) {
 	}
 	return `${BOM}${lines.join(LINE_BREAK)}`;
 }
+
+/**
+ * Comprobantes de la ronda viva como los ve el anfitrión: `{ uid: receivedAt }`. Sólo copia
+ * marcas de recepción del servidor; nunca puntajes, respuestas ni soluciones.
+ */
+export function receiptsByUid(receipts) {
+	const result = {};
+	for (const [uid, receipt] of Object.entries(receipts && typeof receipts === "object" ? receipts : {})) {
+		if (typeof uid !== "string" || uid.length === 0) continue;
+		const receivedAt = typeof receipt?.receivedAt === "number" ? receipt.receivedAt : undefined;
+		if (Number.isFinite(receivedAt)) result[uid] = receivedAt;
+	}
+	return result;
+}
+
+/**
+ * Comprobante propio de la ronda viva: el jugador no puede leer los de los demás, así que su
+ * acumulado sólo suma el suyo. Sin comprobante no hay entrada y no se inventa un cero jugado.
+ */
+export function ownReceiptEntry({ uid, receipt } = {}) {
+	if (typeof uid !== "string" || uid.length === 0) return {};
+	const receivedAt = typeof receipt?.receivedAt === "number" ? receipt.receivedAt : undefined;
+	return Number.isFinite(receivedAt) ? { [uid]: receivedAt } : {};
+}
+
+/**
+ * Rondas que cuenta el ranking acumulado: las archivadas más la ronda viva (L26). La ronda viva
+ * entra con la forma de las archivadas —palabra, tiempos del servidor y marcas de recepción—
+ * así `cumulativeScores` la suma igual y sin un camino de puntaje distinto.
+ */
+export function mergeLiveRound({ archives, round, receipts } = {}) {
+	const source = archives && typeof archives === "object" ? archives : {};
+	const merged = { ...source };
+	if (!round || typeof round.openedAt !== "number" || typeof round.durationMs !== "number") return merged;
+	merged.live = {
+		target: typeof round.target === "string" ? round.target : "",
+		openedAt: round.openedAt,
+		durationMs: round.durationMs,
+		receipts: receipts && typeof receipts === "object" ? { ...receipts } : {},
+	};
+	return merged;
+}

@@ -34,6 +34,7 @@ import {
 	connectionPath,
 	hostRoomPath,
 	hostRoomsPath,
+	hostBoardsPath,
 	isCode,
 	isRoomId,
 	memberPath,
@@ -69,6 +70,7 @@ import {
 	buildCloseUpdate,
 	buildCodeAttemptUpdate,
 	buildHintUpdate,
+	buildHostBoardUpdate,
 	buildJoinUpdate,
 	buildKickUpdate,
 	buildLockUpdate,
@@ -418,6 +420,38 @@ export async function createLiveClient(options = {}) {
 	}
 
 	/**
+	 * Sala activa de este anfitrión (S24): al entrar se reutiliza la que ya existe en vez de
+	 * crear una segunda. Sólo mira su propio índice y metadatos que ya puede leer; nunca datos
+	 * de otro anfitrión ni de una sala vencida.
+	 */
+	async function findActiveHostRoom() {
+		const uid = requireSession();
+		let index;
+		try {
+			index = await readPath(hostRoomsPath(uid));
+		} catch {
+			return null;
+		}
+		const roomIds = Object.keys(index ?? {}).filter(isRoomId).slice(0, HOST_ROOM_SWEEP_LIMIT);
+		let found = null;
+		for (const roomId of roomIds) {
+			let meta;
+			try {
+				meta = await readPath(roomMetaPath(roomId));
+			} catch {
+				continue;
+			}
+			if (meta?.hostUid !== uid || !isCode(meta.code) || meta.status !== ROOM_STATUS.lobby) continue;
+			const expiresAt = roomExpiresAt(meta);
+			if (typeof expiresAt !== "number" || Date.now() >= expiresAt) continue;
+			const createdAt = Number(meta.createdAt);
+			const stamp = Number.isFinite(createdAt) ? createdAt : 0;
+			if (!found || stamp > found.stamp) found = { roomId, code: meta.code, stamp };
+		}
+		return found ? { roomId: found.roomId, code: found.code } : null;
+	}
+
+	/**
 	 * Crea la sala con el tablero aprobado: sala, tablero, código e índice del anfitrión en una
 	 * sola escritura. Antes barre sus propias salas vencidas. Si el código ya está tomado, el
 	 * servidor rechaza todo y se reintenta con otro código (acotado).
@@ -458,6 +492,44 @@ export async function createLiveClient(options = {}) {
 			return { roomId, code, meta };
 		}
 		throw new LiveError(LIVE_ERROR.createFailed, "No se pudo reservar un código libre. Probá de nuevo.", { cause: lastError });
+	}
+
+	/**
+	 * Último tablero aprobado en la cuenta (S23): se escribe entero en `hostBoards/<uid>`, así
+	 * cada aprobación reemplaza el anterior y nunca queda un tablero a medio guardar. El
+	 * servidor exige la cuenta Google de la lista blanca dueña de ese UID.
+	 */
+	async function saveHostBoard({ setup } = {}) {
+		const uid = requireSession();
+		let payload;
+		try {
+			payload = buildHostBoardUpdate({ uid, setup });
+		} catch (error) {
+			throw new LiveError(LIVE_ERROR.noApprovedBoard, error.message);
+		}
+		try {
+			await writeUpdate(payload);
+		} catch (error) {
+			if (isPermissionDenied(error)) {
+				throw new LiveError(LIVE_ERROR.permissionDenied, "El servidor no guardó el tablero en tu cuenta.", { cause: error });
+			}
+			throw toLiveError(error, LIVE_ERROR.unavailable, "No se pudo guardar el tablero en tu cuenta.");
+		}
+		return { saved: true };
+	}
+
+	/**
+	 * Registro crudo del tablero guardado en la cuenta (o `null`): la verificación de forma la
+	 * hace `chooseHostBoard` con el mismo artefacto de la sala, en un solo camino.
+	 */
+	async function readHostBoard() {
+		const uid = requireSession();
+		try {
+			return (await readPath(hostBoardsPath(uid))) ?? null;
+		} catch (error) {
+			if (isPermissionDenied(error)) return null;
+			throw toLiveError(error, LIVE_ERROR.unavailable, "No se pudo leer el tablero guardado en tu cuenta.");
+		}
 	}
 
 	async function readOwnMember(roomId) {
@@ -1069,6 +1141,9 @@ export async function createLiveClient(options = {}) {
 		recordCodeAttempt,
 		lookupCode,
 		createRoom,
+		findActiveHostRoom,
+		saveHostBoard,
+		readHostBoard,
 		joinRoom,
 		joinViewer,
 		registerPresence,

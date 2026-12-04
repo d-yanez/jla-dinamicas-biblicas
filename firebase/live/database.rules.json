@@ -16,6 +16,36 @@
         }
       }
     },
+    "hostBoards": {
+      "$hostUid": {
+        ".read": "auth != null && auth.token.firebase.sign_in_provider === 'google.com' && auth.uid === $hostUid && root.child('allowlist').child(auth.uid).val() === true",
+        ".write": "auth != null && auth.token.firebase.sign_in_provider === 'google.com' && auth.uid === $hostUid && root.child('allowlist').child(auth.uid).val() === true && newData.hasChildren(['schema','size','wordCount','difficulty','seed','grid','placements','words','updatedAt']) && newData.child('updatedAt').val() === now",
+        ".validate": "newData.child('schema').val() === 'jla.live.host-board.v1' && newData.child('size').val() === 12 && newData.child('wordCount').val() === 10 && newData.child('difficulty').val().matches(/^(facil|medio|dificil)$/) && newData.child('seed').val().matches(/^[^<>]{1,80}$/) && newData.child('grid').val().matches(/^[A-Z]{144}$/) && newData.child('words').hasChildren(['0','1','2','3','4','5','6','7','8','9']) && newData.child('placements').hasChildren(['0','1','2','3','4','5','6','7','8','9'])",
+        "words": {
+          "$index": {
+            ".validate": "$index.matches(/^[0-9]$/) && newData.hasChildren(['id','text'])",
+            "id": { ".validate": "newData.isString() && newData.val().matches(/^[A-Za-z0-9_-]{1,64}$/)" },
+            "text": { ".validate": "newData.isString() && newData.val().matches(/^[A-Z]{1,12}$/)" },
+            "$other": { ".validate": false }
+          }
+        },
+        "placements": {
+          "$index": {
+            ".validate": "$index.matches(/^[0-9]$/) && newData.hasChildren(['wordId','normalized','direction','start'])",
+            "wordId": { ".validate": "newData.isString() && newData.val().matches(/^[A-Za-z0-9_-]{1,64}$/)" },
+            "normalized": { ".validate": "newData.isString() && newData.val().matches(/^[A-Z]{1,12}$/)" },
+            "direction": { ".validate": "newData.isString() && newData.val().matches(/^(right|left|down|up|down-right|down-left|up-right|up-left)$/)" },
+            "start": {
+              ".validate": "newData.hasChildren(['row','col'])",
+              "row": { ".validate": "newData.isNumber() && newData.val() % 1 === 0 && newData.val() >= 0 && newData.val() <= 11" },
+              "col": { ".validate": "newData.isNumber() && newData.val() % 1 === 0 && newData.val() >= 0 && newData.val() <= 11" },
+              "$other": { ".validate": false }
+            },
+            "$other": { ".validate": false }
+          }
+        }
+      }
+    },
     "codeAttempts": {
       "$uid": {
         ".read": "auth != null && auth.uid === $uid",

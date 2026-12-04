@@ -171,7 +171,9 @@ export function createLobbyView({ role, code = "", mode, actions, audioBase = ""
 	const projectorLink = el("a", { class: "btn btn--ghost", target: "_blank", rel: "noopener noreferrer", "data-live-projector-url": "" }, "Abrir pantalla pública");
 	const qr = el("img", { class: "live-lobby__qr", alt: "QR con el enlace de ingreso a esta sala", width: "256", height: "256", "data-live-qr": "", hidden: true });
 	const copyButton = el("button", { class: "btn btn--ghost", type: "button", "data-action": "copy", onclick: () => actions.copy(joinLink.href) }, "Copiar enlace");
-	const share = el("section", { class: "panel live-lobby__share" }, el("h2", {}, "Compartir sala"), codeDisplay, qr, joinLink, copyButton);
+	// S24: resumen compacto del tablero con el que se creó la sala (dificultad y palabras).
+	const boardSummary = el("p", { class: "live-lobby__board-summary", "data-live-board-summary": "", role: "status", hidden: true });
+	const share = el("section", { class: "panel live-lobby__share" }, el("h2", {}, "Compartir sala"), codeDisplay, qr, joinLink, copyButton, boardSummary);
 	if (admin) share.append(projectorLink);
 	const people = el("section", { class: "panel" }, el("h2", {}, "Sala de espera"), mine, count, roomStatus, roster);
 	const room = el("div", { class: "live-lobby__layout", hidden: true }, people);
@@ -190,10 +192,13 @@ export function createLobbyView({ role, code = "", mode, actions, audioBase = ""
 	const music = admin || projector ? createMusicControls({ audioBase }) : null;
 	if (music) room.append(music.root);
 	const lock = admin ? el("button", { class: "btn btn--ghost", type: "button", "data-action": "lock", onclick: () => actions.lock() }, "Bloquear ingreso") : null;
+	// S24: cambiar el tablero sólo vale antes de la primera ronda: la sala vacía se borra y se
+	// abre el configurador.
+	const changeBoard = admin ? el("button", { class: "btn btn--ghost", type: "button", "data-action": "change-board", onclick: () => actions.changeBoard() }, "Cambiar tablero") : null;
 	// S12: primero se descarga el ranking y recién después se borra la partida (dos pasos).
 	const end = admin ? el("button", { class: "btn btn--ghost", type: "button", "data-action": "end", onclick: () => actions.end() }, "Terminar y borrar la partida") : null;
 	const release = admin ? el("button", { class: "btn btn--ghost", type: "button", "data-action": "release", onclick: () => actions.release() }, "Liberar pantallas públicas") : null;
-	if (admin) people.append(el("div", { class: "form-actions" }, lock, release, end));
+	if (admin) people.append(el("div", { class: "form-actions" }, changeBoard, lock, release, end));
 	root.append(room);
 	// T6b/S16: el jugador y la pantalla pública no reciben ninguna salida al resto del sitio.
 	if (admin) root.append(el("a", { class: "btn btn--ghost", href: "#/" }, "Volver al inicio"));
@@ -218,6 +223,8 @@ export function createLobbyView({ role, code = "", mode, actions, audioBase = ""
 			if (round.root.hidden) return;
 			roundStarted = true;
 			if (lock) { lock.textContent = "Ingreso cerrado durante la ronda"; lock.dataset.ineligible = "true"; lock.disabled = true; }
+			// S24: con la primera palabra jugada ya no se cambia el tablero de la sala.
+			if (changeBoard) { changeBoard.dataset.ineligible = "true"; changeBoard.disabled = true; }
 			if (!admin && round.root.parentNode === room) room.prepend(round.root);
 		},
 		tickRound: (now) => round.tick(now),
@@ -277,6 +284,11 @@ export function createLobbyView({ role, code = "", mode, actions, audioBase = ""
 			projectorLink.href = projectorUrl;
 			if (member) mine.textContent = `${member.alias} · tu lugar es el ${Number(member.seat) + 1}.`;
 		},
+		hostBoardSummary({ difficultyLabel, words }) {
+			const list = Array.isArray(words) ? words : [];
+			boardSummary.hidden = false;
+			boardSummary.textContent = `Tablero: ${difficultyLabel || "—"} · ${list.join(", ")}`;
+		},
 		showQr(dataUrl) { qr.src = dataUrl; qr.hidden = false; },
 		disposeMusic() { music?.dispose(); },
 		/** Cierre de la vista: música, fuego, audio del jugador y temporizadores propios. */
@@ -294,6 +306,7 @@ export function createLobbyView({ role, code = "", mode, actions, audioBase = ""
 				lock.dataset.ineligible = String(closed || roundStarted);
 				if (end) end.dataset.ineligible = String(closed);
 				if (release) release.dataset.ineligible = String(closed);
+				if (changeBoard) changeBoard.dataset.ineligible = String(closed || roundStarted);
 			}
 			const connected = new Set(snapshot.connectedUids ?? []);
 			roster.replaceChildren(...(snapshot.roster ?? []).map((person) => {
