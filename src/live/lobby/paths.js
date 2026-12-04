@@ -59,10 +59,13 @@ export const JOIN_ATTEMPTS = 12;
 export const MAX_ROUNDS_PER_ROOM = 10;
 
 /**
- * Celdas de la pista de mitad de ronda (S17): una o dos. El servidor sólo admite esas dos
- * hojas (`cell0`, `cell1`), así que tres celdas nunca entran.
+ * Celdas de la pista de los últimos segundos (S17, momento de S29): una o dos. El servidor
+ * sólo admite esas dos hojas (`cell0`, `cell1`), así que tres celdas nunca entran.
  */
 export const HINT_MAX_CELLS = 2;
+
+/** Tope del contador «N la encontraron» (S27): nunca más que las butacas de la sala. */
+export const FOUND_MAX_COUNT = 30;
 
 /** Bounded retries when a generated six-digit code already points at another room. */
 export const CODE_COLLISION_RETRIES = 5;
@@ -255,13 +258,23 @@ export function roundRevealPath(roomId, field) {
 }
 
 /**
- * Pista de mitad de ronda (S17): vive dentro de la ronda viva, así que desaparece cuando la
- * palabra termina y se archiva. La escribe sólo el anfitrión dueño, sólo después de la mitad
- * del tiempo y sólo con celdas de la solución privada.
+ * Pista de los últimos segundos (S17, momento de S29): vive dentro de la ronda viva, así que
+ * desaparece cuando la palabra termina y se archiva. La escribe sólo el anfitrión dueño, sólo
+ * cuando quedan cinco segundos o menos y sólo con celdas de la solución privada.
  */
 export function roundHintPath(roomId, field) {
 	const base = `${roundPath(roomId)}/hint`;
 	return field === undefined ? base : `${base}/${required(field, /^[A-Za-z0-9]{2,16}$/, "el campo de la pista")}`;
+}
+
+/**
+ * Cuántos la encontraron (S27): un entero que escribe sólo el anfitrión dueño mientras la
+ * ronda sigue abierta. Viaja con la ronda pública, así que lo leen el anfitrión, los jugadores
+ * y la pantalla pública; nunca dice quién ni con qué respuesta, y los comprobantes siguen
+ * siendo privados.
+ */
+export function roundFoundPath(roomId) {
+	return `${roundPublicPath(roomId)}/found`;
 }
 
 /** Celdas privadas de la palabra (`cell0`..`cell11`, una por letra): el servidor las usa para validar la pista. */

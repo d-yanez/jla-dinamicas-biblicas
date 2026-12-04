@@ -8,6 +8,12 @@ import {
 } from "./lobby/index.js";
 import { HOST_SIGN_IN_TIMEOUT_MS, OPERATION_TIMEOUT_MS } from "./lobby/timeouts.js";
 
+/**
+ * S29: la pista automática aparece cuando faltan cinco segundos. El servidor repite el mismo
+ * margen en la regla de escritura, así que adelantarla se rechaza igual.
+ */
+const HINT_LEAD_MS = 5_000;
+
 /** Ruta base de la página (la del sitio publicado incluye la barra final). */
 function pageBasePath() {
 	const path = globalThis.location?.pathname ?? "/";
@@ -39,6 +45,9 @@ export function renderLobbyScreen({ role, params, setup }) {
 	let hintTimer;
 	let hintScheduleKey;
 	let hintPending = false;
+	// S27: cuántos la encontraron, ya publicado por este anfitrión y para qué ronda.
+	let foundRoundKey = "";
+	let foundPublished = 0;
 	let lastRanking = [];
 	let serverOffset = 0;
 	let lastGuessAt = 0;
@@ -388,7 +397,7 @@ export function renderLobbyScreen({ role, params, setup }) {
 	}
 
 	/**
-	 * Pista de mitad de ronda (S17): celdas de la palabra que el servidor ya validó contra su
+	 * Pista de los últimos segundos (S17, S29): celdas que el servidor ya validó contra su
 	 * solución privada. Se marcan con un estilo propio, distinto del de la solución revelada.
 	 */
 	function applyHint() {
@@ -405,10 +414,11 @@ export function renderLobbyScreen({ role, params, setup }) {
 	}
 
 	/**
-	 * S7: una sola escritura a mitad de ronda, nunca por segundo. Un único temporizador apunta
-	 * a `openedAt + durationMs / 2` con el reloj del servidor (`serverTimeOffset` + reloj
-	 * local). Al reconectar se reprograma y, si la mitad ya pasó y la pista no existe, se
-	 * publica en ese momento; si ya está publicada no se vuelve a escribir.
+	 * S7 y S29: una sola escritura, nunca por segundo, cuando faltan cinco segundos. Un único
+	 * temporizador apunta a `openedAt + durationMs - 5000` con el reloj del servidor
+	 * (`serverTimeOffset` + reloj local). Al reconectar se reprograma y, si ya faltan cinco
+	 * segundos o menos y la pista no existe, se publica en ese momento; si ya está publicada no
+	 * se vuelve a escribir.
 	 */
 	function scheduleHint() {
 		if (role !== "admin" || disposed || terminal) return;
@@ -420,9 +430,30 @@ export function renderLobbyScreen({ role, params, setup }) {
 		if (hintScheduleKey === key && hintTimer !== undefined) return;
 		clearHintTimer();
 		hintScheduleKey = key;
-		const halfAt = round.openedAt + Math.floor(round.durationMs / 2);
-		const wait = Math.max(0, halfAt - (Date.now() + serverOffset));
+		const hintAt = round.openedAt + round.durationMs - HINT_LEAD_MS;
+		const wait = Math.max(0, hintAt - (Date.now() + serverOffset));
 		hintTimer = setTimeout(() => { hintTimer = undefined; void publishHint(); }, wait);
+	}
+
+	/**
+	 * S27: publica cuántos la encontraron: sólo el número, sólo cuando crece y sólo con la ronda
+	 * abierta. El servidor rechaza una bajada o un valor fuera de rango, así que el contador no
+	 * puede mentir hacia atrás ni exponer quién acertó.
+	 */
+	async function publishFound(roomId) {
+		if (role !== "admin" || disposed || terminal || !room || !roundSnapshot || !client) return;
+		if (typeof roundSnapshot.closedAt === "number") return;
+		const count = Object.keys(receipts ?? {}).length;
+		// Sólo cuando el contador crece: ni una escritura repetida ni una que baje.
+		const shown = Number(roundSnapshot.found) || 0;
+		if (count === 0 || count <= Math.max(foundPublished, shown)) { foundPublished = Math.max(foundPublished, shown); return; }
+		foundPublished = count;
+		try {
+			await client.publishFoundCount(roomId, count);
+		} catch (error) {
+			// La ronda pudo cerrarse entre el comprobante y el contador: no es un error de nadie.
+			if (error?.code !== LIVE_ERROR.permissionDenied) view.say(error?.message ?? "No se pudo publicar cuántos la encontraron.", true);
+		}
 	}
 
 	/** Publica la pista una sola vez; el servidor rechaza una segunda escritura o una temprana. */
@@ -485,7 +516,7 @@ export function renderLobbyScreen({ role, params, setup }) {
 		}, reportError));
 		stops.add(client.subscribeServerOffset((value) => {
 			serverOffset = value;
-			// Con el reloj del servidor corregido, la mitad de ronda se agenda exacta.
+			// Con el reloj del servidor corregido, los últimos cinco segundos se agendan exactos.
 			scheduleHint();
 		}, reportError));
 		// Ranking parcial entre rondas: lo leen el anfitrión, los jugadores y la pantalla (S13).
@@ -509,6 +540,10 @@ export function renderLobbyScreen({ role, params, setup }) {
 		stops.add(client.subscribeRound(roomId, (value) => {
 			if (disposed || terminal) return;
 			roundSnapshot = value ?? null;
+			// El contador de encontrados es de la ronda: otra palabra empieza de cero (S27).
+			const roundKey = roundSnapshot ? `${roundSnapshot.openedAt}:${roundSnapshot.durationMs}` : "";
+			if (roundKey !== foundRoundKey) { foundRoundKey = roundKey; foundPublished = 0; }
+			view.roundFound(roundSnapshot?.found);
 			if (!roundSnapshot) {
 				// La ronda terminó y se archivó: no hay ronda viva y todos ven el acumulado.
 				clearInterval(roundTimer); roundTimer = undefined;
@@ -532,6 +567,9 @@ export function renderLobbyScreen({ role, params, setup }) {
 			void refreshWords();
 			stops.add(client.subscribeRoundReceipts(roomId, (value) => {
 				receipts = value ?? {}; showScores(); showCumulative();
+				// S27: la pantalla pública no puede leer comprobantes, así que el anfitrión
+				// publica sólo el número y sólo cuando crece.
+				void publishFound(roomId);
 			}, reportError));
 		}
 		if (role === "player") {

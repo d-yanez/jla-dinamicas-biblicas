@@ -1,7 +1,8 @@
-// Pista de mitad de ronda (T6c/S17): a mitad del tiempo el anfitrión dueño publica una o dos
-// celdas de la palabra y todos las ven marcadas. El servidor decide: sólo el anfitrión de la
-// lista, sólo desde `openedAt + durationMs / 2`, como máximo dos celdas, cada una de la
-// solución privada de esa ronda (lista privada `private/cell0..cell19`) y una sola vez.
+// Pista de los últimos segundos (S17 con el momento de S29): cuando quedan cinco segundos el
+// anfitrión dueño publica una o dos celdas de la palabra y todos las ven marcadas. El servidor
+// decide: sólo el anfitrión de la lista, sólo desde `openedAt + durationMs - 5000`, como máximo
+// dos celdas, cada una de la solución privada de esa ronda (lista privada
+// `private/cell0..cell19`) y una sola vez.
 //
 // Los payloads se escriben acá con rutas literales, no con los constructores del cliente: lo
 // que se prueba es la regla del servidor, incluso si el cliente mintiera.
@@ -103,10 +104,13 @@ async function openRound(host, roomId, round) {
 	return host.get(paths(roomId).public);
 }
 
-/** Reloj del servidor ya pasado de la mitad: se siembra el `openedAt` con el dueño del emulador. */
-async function passHalfTime(roomId, { durationMs, elapsedMs }) {
+/**
+ * Reloj del servidor ya dentro de los últimos cinco segundos (S29): se siembra el `openedAt`
+ * con el dueño del emulador, que es lo único que puede mover el tiempo de la ronda.
+ */
+async function moveClockToFinalSeconds(roomId, { durationMs, elapsedMs }) {
 	await ownerSet(`rooms/${roomId}/round/public/openedAt`, Date.now() - elapsedMs);
-	assert.ok(elapsedMs >= durationMs / 2, "la siembra deja la ronda pasada de la mitad");
+	assert.ok(elapsedMs >= durationMs - 5_000, "la siembra deja la ronda en sus últimos cinco segundos");
 	assert.ok(elapsedMs < durationMs, "la siembra deja la ronda todavía en curso");
 }
 
@@ -127,7 +131,7 @@ function receiptUpdate(roomId, uid, answerKey) {
 	};
 }
 
-test("el anfitrión publica la pista pasada la mitad y la ven el jugador y la pantalla", async (t) => {
+test("el anfitrión publica la pista en los últimos cinco segundos y la ven el jugador y la pantalla", async (t) => {
 	const { host, roomId, board, setup, roster, screens } = await fixture(t, { players: 1, viewers: 1 });
 	const [player] = roster;
 	const [viewer] = screens;
@@ -137,11 +141,11 @@ test("el anfitrión publica la pista pasada la mitad y la ven el jugador y la pa
 	const cells = wordCells(round);
 	const chosen = [cells[0], cells[2]];
 
-	// Antes de la mitad no hay pista para nadie: el nodo simplemente no existe.
+	// Antes de los últimos cinco segundos no hay pista para nadie: el nodo no existe.
 	assert.equal(await player.get(paths(roomId).hint), null);
 	assert.equal(await viewer.get(paths(roomId).hint), null);
 
-	await passHalfTime(roomId, { durationMs: 30_000, elapsedMs: 16_000 });
+	await moveClockToFinalSeconds(roomId, { durationMs: 30_000, elapsedMs: 25_000 });
 	await host.update(hintUpdate(roomId, chosen));
 	const stored = await host.get(paths(roomId).hint);
 	assert.equal(stored.cell0, chosen[0]);
@@ -157,7 +161,7 @@ test("el anfitrión publica la pista pasada la mitad y la ven el jugador y la pa
 	await denied(() => viewer.get(paths(roomId).private), "la solución privada en la pantalla");
 });
 
-test("la pista no se publica antes de la mitad del tiempo", async (t) => {
+test("la pista no se publica antes de los últimos cinco segundos", async (t) => {
 	const { host, roomId, board, setup } = await fixture(t);
 	const round = prepareRound({ board, wordId: setup.words[1].id, durationMs: 600_000 });
 	await openRound(host, roomId, round);
@@ -167,25 +171,45 @@ test("la pista no se publica antes de la mitad del tiempo", async (t) => {
 	assert.equal(snapshotHash(await ownerGet(`rooms/${roomId}`)), before, "una pista temprana no deja datos");
 });
 
-test("la pista se publica cuando el reloj del servidor pasó la mitad", async (t) => {
+test("la pista se rechaza a la mitad del tiempo y seis segundos antes del final", async (t) => {
+	const { host, roomId, board, setup } = await fixture(t);
+	const round = prepareRound({ board, wordId: setup.words[1].id, durationMs: 30_000 });
+	await openRound(host, roomId, round);
+	const cells = wordCells(round);
+	// S29: la mitad del tiempo ya no alcanza. Tampoco faltando seis segundos.
+	await ownerSet(`rooms/${roomId}/round/public/openedAt`, Date.now() - 15_000);
+	let before = snapshotHash(await ownerGet(`rooms/${roomId}`));
+	await denied(() => host.update(hintUpdate(roomId, [cells[0]])), "una pista a la mitad del tiempo");
+	assert.equal(snapshotHash(await ownerGet(`rooms/${roomId}`)), before, "la mitad no deja datos");
+	await ownerSet(`rooms/${roomId}/round/public/openedAt`, Date.now() - 24_000);
+	before = snapshotHash(await ownerGet(`rooms/${roomId}`));
+	await denied(() => host.update(hintUpdate(roomId, [cells[0]])), "una pista con seis segundos por delante");
+	assert.equal(snapshotHash(await ownerGet(`rooms/${roomId}`)), before, "seis segundos antes tampoco deja datos");
+	// Faltando exactamente cinco segundos ya entra: el borde es el que pidió el dueño.
+	await ownerSet(`rooms/${roomId}/round/public/openedAt`, Date.now() - 25_000);
+	await host.update(hintUpdate(roomId, [cells[0], cells[2]]));
+	assert.deepEqual([(await host.get(paths(roomId).hint)).cell0, (await host.get(paths(roomId).hint)).cell1], [cells[0], cells[2]]);
+});
+
+test("la pista se publica cuando el reloj del servidor llegó a los últimos cinco segundos", async (t) => {
 	const { host, roomId, board, setup } = await fixture(t);
 	const round = prepareRound({ board, wordId: setup.words[1].id, durationMs: 60_000 });
 	await openRound(host, roomId, round);
 	const cells = wordCells(round);
 	const before = snapshotHash(await ownerGet(`rooms/${roomId}`));
-	await denied(() => host.update(hintUpdate(roomId, [cells[0]])), "una pista con la mitad sin cumplir");
+	await denied(() => host.update(hintUpdate(roomId, [cells[0]])), "una pista todavía sin los últimos cinco segundos");
 	assert.equal(snapshotHash(await ownerGet(`rooms/${roomId}`)), before);
 
-	await passHalfTime(roomId, { durationMs: 60_000, elapsedMs: 31_000 });
+	await moveClockToFinalSeconds(roomId, { durationMs: 60_000, elapsedMs: 55_000 });
 	await host.update(hintUpdate(roomId, [cells[0]]));
-	assert.equal((await host.get(paths(roomId).hint)).cell0, cells[0], "pasada la mitad sí entra");
+	assert.equal((await host.get(paths(roomId).hint)).cell0, cells[0], "en los últimos cinco segundos sí entra");
 });
 
 test("una pista con tres celdas o sin celdas se rechaza entera", async (t) => {
 	const { host, roomId, board, setup } = await fixture(t);
 	const round = prepareRound({ board, wordId: setup.words[1].id, durationMs: 30_000 });
 	await openRound(host, roomId, round);
-	await passHalfTime(roomId, { durationMs: 30_000, elapsedMs: 16_000 });
+	await moveClockToFinalSeconds(roomId, { durationMs: 30_000, elapsedMs: 25_000 });
 	const cells = wordCells(round);
 	const before = snapshotHash(await ownerGet(`rooms/${roomId}`));
 	await denied(() => host.update(hintUpdate(roomId, [cells[0], cells[1], cells[2]])), "una pista de tres celdas");
@@ -204,7 +228,7 @@ test("una celda que no es de la palabra se rechaza", async (t) => {
 	const { host, roomId, board, setup } = await fixture(t);
 	const round = prepareRound({ board, wordId: setup.words[1].id, durationMs: 30_000 });
 	await openRound(host, roomId, round);
-	await passHalfTime(roomId, { durationMs: 30_000, elapsedMs: 16_000 });
+	await moveClockToFinalSeconds(roomId, { durationMs: 30_000, elapsedMs: 25_000 });
 	const cells = wordCells(round);
 	const outsider = Array.from({ length: 144 }, (_, index) => index).find((index) => !cells.includes(index));
 	assert.equal(typeof outsider, "number");
@@ -221,7 +245,7 @@ test("la pista se escribe una sola vez y no se puede cambiar", async (t) => {
 	const { host, roomId, board, setup } = await fixture(t);
 	const round = prepareRound({ board, wordId: setup.words[1].id, durationMs: 30_000 });
 	await openRound(host, roomId, round);
-	await passHalfTime(roomId, { durationMs: 30_000, elapsedMs: 16_000 });
+	await moveClockToFinalSeconds(roomId, { durationMs: 30_000, elapsedMs: 25_000 });
 	const cells = wordCells(round);
 	await host.update(hintUpdate(roomId, [cells[0], cells[2]]));
 	const before = snapshotHash(await ownerGet(`rooms/${roomId}`));
@@ -241,7 +265,7 @@ test("sólo el anfitrión dueño y autorizado publica la pista", async (t) => {
 	t.after(() => intruder.close());
 	const round = prepareRound({ board, wordId: setup.words[1].id, durationMs: 30_000 });
 	await openRound(host, roomId, round);
-	await passHalfTime(roomId, { durationMs: 30_000, elapsedMs: 16_000 });
+	await moveClockToFinalSeconds(roomId, { durationMs: 30_000, elapsedMs: 25_000 });
 	const cells = wordCells(round);
 	const before = snapshotHash(await ownerGet(`rooms/${roomId}`));
 	await denied(() => player.update(hintUpdate(roomId, [cells[0], cells[2]])), "la pista del jugador");
@@ -261,7 +285,7 @@ test("la pista no reabre los intentos ni cambia el puntaje de la ronda", async (
 	await fast.update(attemptUpdate(roomId, fast.uid, answerKey));
 	await fast.update(receiptUpdate(roomId, fast.uid, answerKey));
 	const credited = await host.get(`${paths(roomId).receipts}/${fast.uid}`);
-	await passHalfTime(roomId, { durationMs: 30_000, elapsedMs: 16_000 });
+	await moveClockToFinalSeconds(roomId, { durationMs: 30_000, elapsedMs: 25_000 });
 	await host.update(hintUpdate(roomId, wordCells(round).slice(0, 2)));
 	await host.set(`${paths(roomId).public}/closedAt`, SERVER_TIMESTAMP);
 

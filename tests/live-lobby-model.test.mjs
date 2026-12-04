@@ -1506,7 +1506,7 @@ test("el ingreso del anfitrión con Google espera a la persona y el resto de las
 	assert.match(source, /setTimeout\([^]*?timeoutMs\)/u, "el temporizador usa el límite recibido");
 });
 
-// --- pista de mitad de ronda (T6c/S17) -------------------------------------
+// --- pista de los últimos segundos (T6c/S17, momento de S29) ------------------
 
 test("la pista es un payload de dos hojas con el reloj del servidor y celdas privadas", async () => {
 	const { buildHintUpdate, buildRoundOpenUpdate } = await import("../src/live/lobby/updates.js");
@@ -1549,7 +1549,7 @@ test("la pista es un payload de dos hojas con el reloj del servidor y celdas pri
 	for (const cell of hint) assert.equal(round.private.cells.includes(cell), true);
 });
 
-test("las reglas publican la pista a mitad de ronda, sólo con celdas privadas y una sola vez", async () => {
+test("las reglas publican la pista en los últimos cinco segundos, sólo con celdas privadas y una sola vez", async () => {
 	const { readFileSync } = await import("node:fs");
 	const rules = JSON.parse(readFileSync(new URL("../firebase/live/database.rules.json", import.meta.url), "utf8")).rules;
 	const round = rules.rooms["$roomId"].round;
@@ -1566,7 +1566,7 @@ test("las reglas publican la pista a mitad de ronda, sólo con celdas privadas y
 		assert.match(rule, /sign_in_provider/u);
 		assert.match(rule, /meta'\)\.child\('hostUid'\)\.val\(\) === auth\.uid/u, `${field}: sólo el anfitrión dueño`);
 		assert.match(rule, /!data\.exists\(\)/u, `${field}: se escribe una sola vez`);
-		assert.match(rule, /child\('public'\)\.child\('openedAt'\)\.val\(\) \+ [^]*?child\('durationMs'\)\.val\(\) \/ 2/u, `${field}: exige la mitad del tiempo`);
+		assert.match(rule, /child\('public'\)\.child\('openedAt'\)\.val\(\) \+ [^]*?child\('durationMs'\)\.val\(\) - 5000/u, `${field}: exige los últimos cinco segundos (S29)`);
 		assert.equal(rule.includes("now <"), false, `${field}: ninguna condición permite escribir antes`);
 	}
 	assert.match(hint.at[".write"], /newData\.val\(\) === now/u, "la marca la pone el servidor");
@@ -1579,6 +1579,26 @@ test("las reglas publican la pista a mitad de ronda, sólo con celdas privadas y
 	assert.match(round.private["$cell"][".write"], /newData\.val\(\) <= 143/u, "una celda del tablero 12x12");
 	assert.match(round.private["$cell"][".write"], /meta'\)\.child\('locked'\)\.val\(\) === true/u, "sólo al abrir la ronda");
 	assert.match(round.private["$cell"][".write"], /!root\.child\('rooms'\)\.child\(\$roomId\)\.child\('round'\)\.exists\(\)/u, "antes de abrir no hay celdas");
+});
+
+test("las reglas publican cuántos la encontraron sin exponer a nadie (S27)", async () => {
+	const { readFileSync } = await import("node:fs");
+	const rules = JSON.parse(readFileSync(new URL("../firebase/live/database.rules.json", import.meta.url), "utf8")).rules;
+	const found = rules.rooms["$roomId"].round.public.found;
+	assert.ok(found, "el contador vive en la ronda pública");
+	assert.match(found[".write"], /sign_in_provider/u, "sólo una cuenta de Google");
+	assert.match(found[".write"], /allowlist/u, "sólo de la lista de anfitriones");
+	assert.match(found[".write"], /meta'\)\.child\('hostUid'\)\.val\(\) === auth\.uid/u, "sólo el anfitrión dueño");
+	assert.match(found[".write"], /child\('public'\)\.child\('openedAt'\)\.isNumber\(\)/u, "sólo con una ronda abierta");
+	assert.match(found[".write"], /!root[^]*?child\('public'\)\.child\('closedAt'\)\.exists\(\)/u, "no se escribe con la ronda cerrada");
+	assert.match(found[".write"], /now < root[^]*?child\('openedAt'\)\.val\(\) \+ [^]*?child\('durationMs'\)\.val\(\)/u, "no se escribe después del tiempo");
+	assert.match(found[".write"], /!data\.exists\(\) \|\| newData\.val\(\) >= data\.val\(\)/u, "nunca puede bajar");
+	assert.match(found[".validate"], /newData\.isNumber\(\)/u, "es un número");
+	assert.match(found[".validate"], /newData\.val\(\) % 1 === 0/u, "es un entero");
+	assert.match(found[".validate"], /newData\.val\(\) >= 0/u);
+	assert.match(found[".validate"], /newData\.val\(\) <= 30/u, "como máximo el cupo de la sala");
+	assert.equal(found[".read"], undefined, "el contador no necesita una lectura propia: viaja con la ronda pública");
+	assert.equal(found.$other?.[".validate"], false, "no admite hijos: nunca nombres, UIDs ni respuestas");
 });
 
 // --- solución revelada (T6b/S15) -------------------------------------------
@@ -1711,7 +1731,10 @@ test("la música arranca en pausa y muda, cambia de pista en ciclo y recuerda el
 test("las pistas incluidas son instrumentales, cortas, livianas y con crédito verificado", async () => {
 	const { readFile, stat } = await import("node:fs/promises");
 	const music = await import("../src/live/audio/music.js");
-	assert.ok(music.MUSIC_TRACKS.length >= 2 && music.MUSIC_TRACKS.length <= 3, "se incluyen dos o tres pistas");
+	// S28: hasta cuatro pistas; la de suspenso suena por defecto.
+	assert.ok(music.MUSIC_TRACKS.length >= 2 && music.MUSIC_TRACKS.length <= 4, "se incluyen de dos a cuatro pistas");
+	assert.equal(music.MUSIC_TRACKS[0].id, "horror-suspense", "la pista por defecto es la de suspenso");
+	assert.equal(music.musicTrack(music.initialMusicState().index).id, "horror-suspense");
 	const credits = await readFile(new URL("../assets/audio/CREDITS.md", import.meta.url), "utf8");
 	const ids = new Set();
 	for (const track of music.MUSIC_TRACKS) {
@@ -1732,7 +1755,7 @@ test("las pistas incluidas son instrumentales, cortas, livianas y con crédito v
 	assert.equal(music.musicSource({ file: "x.mp3" }, "/jla-dinamicas-biblicas/"), "/jla-dinamicas-biblicas/assets/audio/x.mp3");
 	assert.equal(music.musicSource({ file: "x.mp3" }, "/jla/"), "/jla/assets/audio/x.mp3");
 	assert.equal(music.musicTrack(0).id, music.MUSIC_TRACKS[0].id);
-	assert.equal(music.musicTrack(9), music.MUSIC_TRACKS[0], "un índice fuera de rango vuelve a la primera");
+	assert.equal(music.musicTrack(music.MUSIC_TRACKS.length), music.MUSIC_TRACKS[0], "un índice fuera de rango vuelve a la primera");
 });
 
 // --- tablero guardado en la cuenta del anfitrión (T6f/S23-S24) --------------

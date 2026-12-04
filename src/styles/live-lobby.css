@@ -59,7 +59,7 @@
 .live-round__cell[data-reveal=true] { background: var(--accent); color: var(--surface-brand); font-weight: 800; outline: 2px solid var(--surface-brand); outline-offset: -2px; }
 .live-lobby--projector .live-round__cell[data-reveal=true] { outline-width: 3px; }
 
-/* S17: pista de mitad de ronda. Estilo propio, distinto del revelado: borde punteado, sin
+/* S17 (S29): pista de los últimos segundos. Estilo propio, distinto del revelado: borde punteado, sin
    relleno, para que una celda de la pista nunca se confunda con la solución. */
 .live-round__cell[data-hint=true] { background: var(--surface-raised); font-weight: 800; outline: 2px dashed var(--surface-brand); outline-offset: -3px; }
 .live-lobby--projector .live-round__cell[data-hint=true] { outline-width: 3px; }
@@ -161,6 +161,16 @@
 	60% { opacity: 1; }
 	100% { opacity: 0; transform: translate3d(var(--confetti-drift), -55vh, 0) rotate(320deg); }
 }
+
+/* S26: «Confirmar» y «Limpiar» debajo del tablero, con objetivos táctiles de 44 px. La grilla
+   de 12 × 12 sigue entrando entera porque los botones van después, en el flujo. */
+.live-round__selection-actions { display: flex; flex-wrap: wrap; gap: var(--space-2); align-items: center; }
+.live-round__selection-actions .btn { min-width: var(--tap-size); min-height: var(--tap-size); flex: 1 1 8rem; }
+.live-round__confirm { font-weight: 750; }
+
+/* S27: cuántos la encontraron. Sólo el anfitrión y la pantalla pública lo muestran. */
+.live-round__found { display: inline-block; margin: 0; padding: .2rem .6rem; border: 1px solid var(--border-strong); border-radius: var(--radius-sm); background: var(--surface-raised); font-weight: 750; }
+.live-lobby--projector .live-round__found { font-size: 1.2rem; }
 
 /* S21: silencio del teléfono del jugador, objetivo táctil de 44 px. */
 .live-round__player-tools { display: flex; justify-content: flex-end; gap: var(--space-2); }

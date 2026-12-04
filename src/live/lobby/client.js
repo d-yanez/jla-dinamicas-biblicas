@@ -70,6 +70,7 @@ import {
 	buildCloseUpdate,
 	buildCodeAttemptUpdate,
 	buildFinishUpdate,
+	buildFoundUpdate,
 	buildHintUpdate,
 	buildHostBoardUpdate,
 	buildJoinUpdate,
@@ -759,10 +760,11 @@ export async function createLiveClient(options = {}) {
 	}
 
 	/**
-	 * Pista de mitad de ronda (S17): el anfitrión dueño publica una o dos celdas de la palabra
-	 * cuando ya pasó la mitad del tiempo. Sólo lee la solución privada para elegir celdas que
-	 * son de la palabra; el servidor compara cada celda con la lista privada y acepta una sola
-	 * escritura por ronda, así que adelantarse o inventar celdas se rechaza igual.
+	 * Pista de los últimos segundos (S17, momento de S29): el anfitrión dueño publica una o dos
+	 * celdas de la palabra cuando faltan cinco segundos. Sólo lee la solución privada para elegir
+	 * celdas que son de la palabra; el servidor compara cada celda con la lista privada, exige el
+	 * momento y acepta una sola escritura por ronda, así que adelantarse o inventar celdas se
+	 * rechaza igual.
 	 */
 	async function publishHint(roomId) {
 		requireSession();
@@ -777,6 +779,19 @@ export async function createLiveClient(options = {}) {
 		if (!cells) throw new LiveError(LIVE_ERROR.noRound, "Esta palabra no tiene celdas para mostrar una pista.");
 		await guarded(() => writeUpdate(buildHintUpdate({ roomId, cells })), LIVE_ERROR.permissionDenied, "No se pudo publicar la pista. Comprobá el estado de la ronda.");
 		return readPath(roundHintPath(roomId));
+	}
+
+	/**
+	 * Cuántos la encontraron (S27): el anfitrión publica sólo el número, nunca quién ni con qué
+	 * respuesta. El servidor exige que la ronda siga abierta y que el contador no baje, así que
+	 * la pantalla pública puede mostrarlo sin leer comprobantes.
+	 */
+	async function publishFoundCount(roomId, count) {
+		requireSession();
+		if (role !== "admin") throw new LiveError(LIVE_ERROR.notHost, "Sólo el administrador puede publicar el contador.");
+		if (!Number.isInteger(count) || count < 0) throw new LiveError(LIVE_ERROR.notAMember, "El contador de encontrados no es válido.");
+		await guarded(() => writeUpdate(buildFoundUpdate({ roomId, count })), LIVE_ERROR.permissionDenied, "No se pudo publicar cuántos la encontraron.");
+		return count;
 	}
 
 	/**
@@ -1112,6 +1127,9 @@ export async function createLiveClient(options = {}) {
 			meta = await readPath(roomMetaPath(roomId));
 		} catch (error) {
 			if (isPermissionDenied(error)) {
+				// Expulsado y vencida comparten la negativa de `meta`: la propia expulsión sí es
+				// legible, así que se distingue antes de hablar de una sala vencida.
+				if (await readOwnBan(roomId)) throw new LiveError(LIVE_ERROR.banned, "El administrador te sacó de esta sala.", { cause: error });
 				throw new LiveError(LIVE_ERROR.roomExpired, "La sala venció (dura 24 horas).", { cause: error });
 			}
 			throw toLiveError(error, LIVE_ERROR.unavailable, "No se pudo comprobar la sala.");
@@ -1170,6 +1188,7 @@ export async function createLiveClient(options = {}) {
 		submitAnswer,
 		revealSolution,
 		publishHint,
+		publishFoundCount,
 		subscribeRound,
 		subscribeRoundReveal,
 		subscribeRoundHint,
