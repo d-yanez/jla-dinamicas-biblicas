@@ -110,7 +110,7 @@ function createMusicControls({ audioBase = "" } = {}) {
 	};
 }
 
-export function createLobbyView({ role, code = "", mode, actions, audioBase = "" }) {
+export function createLobbyView({ role, code = "", mode, actions, audioBase = "", now }) {
 	const admin = role === "admin";
 	const projector = role === "viewer";
 	// Los textos salen del modo resuelto (T4): el emulador avisa que Firebase está emulado y el
@@ -178,6 +178,7 @@ export function createLobbyView({ role, code = "", mode, actions, audioBase = ""
 	if (admin || projector) room.append(share);
 	const round = createRoundView({
 		role,
+		now,
 		onStart: actions.startRound,
 		onSelect: actions.selectAnswer,
 		onClose: actions.closeRound,
@@ -228,6 +229,10 @@ export function createLobbyView({ role, code = "", mode, actions, audioBase = ""
 		roundRanking: (entries) => round.ranking(entries),
 		roundAccumulated: (text) => round.accumulated(text),
 		roundResult: (message, score) => round.result(message, score),
+		/** Acierto del jugador (S21): texto con los puntos, sonido, vibración y confeti. */
+		roundCorrect: (score) => round.correct(score),
+		/** Selección equivocada: tono grave y suave, sin confeti ni vibración. */
+		roundWrong: (message) => round.wrong(message),
 		roundScores: (entries) => round.leaderboard(entries),
 		connected(value) { connection.textContent = value ? copy.connected : copy.reconnecting; },
 		adminReady(approved) {
@@ -274,6 +279,8 @@ export function createLobbyView({ role, code = "", mode, actions, audioBase = ""
 		},
 		showQr(dataUrl) { qr.src = dataUrl; qr.hidden = false; },
 		disposeMusic() { music?.dispose(); },
+		/** Cierre de la vista: música, fuego, audio del jugador y temporizadores propios. */
+		dispose() { round.dispose(); music?.dispose(); },
 		draw(snapshot, uid) {
 			title.textContent = snapshot.title || "JLA Live · sala de espera";
 			count.textContent = `${snapshot.seatsTaken ?? 0}/30 participantes · ${snapshot.connectedCount ?? 0} conectados`;

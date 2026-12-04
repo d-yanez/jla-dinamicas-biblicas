@@ -3,19 +3,46 @@
 import { el } from "./dom.js";
 import { LIVE_BOARD_SIZE } from "../core/sopa-live-setup.js";
 import { answerCells, selectionKey } from "../live/round/model.js";
+import { flameState } from "../live/round/flame.js";
+import { createAnswerFeedback } from "../live/round/feedback.js";
 import { MAX_ROUNDS_PER_ROOM } from "../live/lobby/paths.js";
 
 // S19: el tablero en vivo es de 12 × 12; la sopa clásica conserva su propio tamaño.
 const SIZE = LIVE_BOARD_SIZE;
+
+/** Gérmenes del confeti: piezas deterministas, sin azar ni librerías (S21). */
+const CONFETTI_PIECES = 12;
+
+function safeStorage() {
+  try { return globalThis.localStorage; } catch { return undefined; }
+}
+
+/** Mejor esfuerzo: en iPhone no existe `navigator.vibrate` y entonces no vibra nada. */
+function vibrateIfAvailable(pattern) {
+  const vibrate = globalThis.navigator?.vibrate;
+  return typeof vibrate === "function" ? vibrate.call(globalThis.navigator, pattern) : false;
+}
+
+/** Estructura del fuego (S22): un núcleo con forma de llama y un poco de humo de brasa. */
+function createFlameMeter() {
+  const root = el("span", {
+    class: "live-round__flame", "data-round-flame": "", "data-flame-stage": "yellow", "aria-hidden": "true",
+  },
+  el("span", { class: "live-round__flame-core", "aria-hidden": "true" }),
+  el("span", { class: "live-round__flame-smoke", "aria-hidden": "true" }));
+  return { root };
+}
+
 function point(button) {
   const index = Number(button?.dataset.roundCell);
   return Number.isInteger(index) && index >= 0 && index < SIZE * SIZE
     ? { row: Math.floor(index / SIZE), col: index % SIZE } : null;
 }
 
-export function createRoundView({ role, onStart, onSelect, onClose, onNext, onReveal }) {
+export function createRoundView({ role, onStart, onSelect, onClose, onNext, onReveal, now }) {
   const admin = role === "admin";
   const player = role === "player";
+  const projector = role === "viewer";
   const root = el("section", { class: "panel live-round", "data-live-round": "", hidden: true },
     el("h2", {}, "Rondas de sopa de letras"));
   const progress = admin ? el("p", { class: "field__hint", "data-round-progress": "", role: "status" }, `Hasta ${MAX_ROUNDS_PER_ROOM} palabras por sala.`) : null;
@@ -23,6 +50,18 @@ export function createRoundView({ role, onStart, onSelect, onClose, onNext, onRe
   const accumulated = player ? el("p", { "data-round-accumulated": "", role: "status" }) : null;
   const goal = el("p", { "data-round-target": "", role: "status" });
   const clock = el("p", { "data-round-timer": "", role: "timer" });
+  // S22: el fuego va junto al reloj, en el teléfono y en la pantalla pública; nunca tapa el
+  // tablero porque ocupa su propia línea del flujo, no una capa encima. El anfitrión no lo ve.
+  const flame = player || projector ? createFlameMeter() : null;
+  const clockRow = el("div", { class: "live-round__clock-row" }, clock, flame?.root);
+  // S21: sonido, vibración y silencio sólo en el teléfono del jugador. El AudioContext se crea
+  // recién en el toque de la selección (`prime`), nunca al dibujar la vista.
+  const answerFeedback = player ? createAnswerFeedback({ storage: safeStorage(), vibrate: vibrateIfAvailable }) : null;
+  const muteButton = player ? el("button", {
+    class: "btn btn--ghost live-round__mute", type: "button", "data-action": "feedback-mute",
+    "aria-pressed": "false", "aria-label": "Silenciar los sonidos", onclick: () => toggleAnswerSound(),
+  }, "🔊") : null;
+  const playerTools = player ? el("div", { class: "live-round__player-tools" }, muteButton) : null;
   // Aviso accesible propio de la revelación: no pisa el estado de la ronda ni del jugador.
   const revealNote = el("p", { class: "field__hint", "data-round-reveal": "", role: "status", hidden: true });
   // Aviso de la pista de mitad de ronda (S17): distinto del de la solución revelada.
@@ -57,11 +96,11 @@ export function createRoundView({ role, onStart, onSelect, onClose, onNext, onRe
   const grid = board.firstElementChild;
   zoom.addEventListener("input", () => grid.style.setProperty("--live-cell", `${zoom.value}px`));
   const actions = admin ? el("div", { class: "form-actions" }, closeButton, revealButton, nextButton) : null;
-  const playing = el("div", { hidden: true }, goal, clock, revealNote, hintNote,
+  const playing = el("div", { hidden: true }, goal, clockRow, revealNote, hintNote,
     actions,
     el("label", { for: "round-zoom" }, "Zoom del tablero"), zoom,
     el("p", { class: "field__hint" }, player ? "Arrastrá una línea o elegí la primera y la última letra. Podés volver a intentar sin perder puntos." : "Tablero público: las soluciones siguen privadas."),
-    board, feedback);
+    board, feedback, playerTools);
   root.append(playing);
   // Debajo del tablero: el acumulado propio y el estado entre rondas no empujan la grilla
   // fuera de la pantalla móvil (360x640 / 390x844).
@@ -80,6 +119,105 @@ export function createRoundView({ role, onStart, onSelect, onClose, onNext, onRe
   let anchor;
   let dragging;
   let cells = [];
+  let flameLoop;
+  let flameIsFrame = false;
+  let flamePaintedAt = 0;
+  let flareTimer;
+  let confettiTimer;
+  const nowMs = typeof now === "function" ? now : () => Date.now();
+
+  /** Escribe el estado del fuego como propiedades CSS: tamaño y ritmo de parpadeo. */
+  function applyFlameState(state) {
+    if (!flame || !state) return;
+    flame.root.dataset.flameStage = state.stage;
+    flame.root.style.setProperty("--flame-scale", String(state.scale));
+    flame.root.style.setProperty("--flame-flicker", `${state.flickerMs}ms`);
+    if (state.lastFive) flame.root.dataset.flameHot = "true";
+    else delete flame.root.dataset.flameHot;
+  }
+
+  /**
+   * S22: el fuego se calcula sólo con el tiempo que queda de la ronda, sin una escritura por
+   * segundo (S7). Un solo bucle, que se detiene al terminar la ronda o al cerrarse la vista.
+   */
+  function paintFlame() {
+    if (!flame || !active) return;
+    const state = flameState(Math.max(0, active.openedAt + active.durationMs - nowMs()), active.durationMs);
+    if (!state) return;
+    applyFlameState(state);
+    if (state.ended) markEnded();
+  }
+
+  function stopFlame() {
+    if (flameLoop === undefined) return;
+    if (flameIsFrame) globalThis.cancelAnimationFrame?.(flameLoop);
+    else globalThis.clearInterval?.(flameLoop);
+    flameLoop = undefined;
+  }
+
+  function startFlame() {
+    if (!flame) return;
+    stopFlame();
+    flame.root.hidden = false;
+    flamePaintedAt = 0;
+    paintFlame();
+    if (!active || ended) return;
+    if (typeof globalThis.requestAnimationFrame !== "function") {
+      flameIsFrame = false;
+      flameLoop = globalThis.setInterval?.(paintFlame, 250);
+      return;
+    }
+    flameIsFrame = true;
+    const step = (time) => {
+      // Repintar cada 200 ms alcanza para tamaño y color y es barato en teléfonos viejos.
+      if (time - flamePaintedAt >= 200) { flamePaintedAt = time; paintFlame(); }
+      if (!active || ended) { flameLoop = undefined; return; }
+      flameLoop = globalThis.requestAnimationFrame?.(step);
+    };
+    flameLoop = globalThis.requestAnimationFrame?.(step);
+  }
+
+  /** Destello corto: al aparecer la pista de mitad de ronda y en el acierto del jugador. */
+  function flare() {
+    if (!flame) return;
+    flame.root.dataset.flameFlare = "true";
+    if (flareTimer !== undefined) clearTimeout(flareTimer);
+    flareTimer = setTimeout(() => {
+      flareTimer = undefined;
+      if (flame) delete flame.root.dataset.flameFlare;
+    }, 700);
+  }
+
+  /** Confeti del acierto (S21): DOM y CSS, sin librerías, y se quita solo. */
+  function celebrate() {
+    if (!player) return;
+    root.querySelector("[data-round-confetti]")?.remove();
+    if (confettiTimer !== undefined) clearTimeout(confettiTimer);
+    const pieces = Array.from({ length: CONFETTI_PIECES }, (_, index) => {
+      const piece = el("span", { class: "live-round__confetti-piece", "data-confetti-piece": String(index) });
+      piece.style.setProperty("--confetti-x", `${index * 7 - 38}%`);
+      piece.style.setProperty("--confetti-delay", `${index * 40}ms`);
+      piece.style.setProperty("--confetti-hue", String((index * 47) % 360));
+      piece.style.setProperty("--confetti-drift", `${(index % 2 === 0 ? 1 : -1) * (8 + index)}%`);
+      return piece;
+    });
+    const burst = el("div", { class: "live-round__confetti", "data-round-confetti": "", "aria-hidden": "true" }, pieces);
+    root.append(burst);
+    confettiTimer = setTimeout(() => { confettiTimer = undefined; burst.remove(); }, 1_400);
+  }
+
+  function toggleAnswerSound() {
+    if (!answerFeedback || !muteButton) return;
+    applySoundButton(answerFeedback.toggleMute());
+  }
+
+  function applySoundButton(muted = answerFeedback?.muted ?? false) {
+    if (!muteButton) return;
+    muteButton.textContent = muted ? "🔇" : "🔊";
+    muteButton.setAttribute("aria-pressed", String(muted));
+    muteButton.setAttribute("aria-label", muted ? "Activar los sonidos" : "Silenciar los sonidos");
+  }
+  applySoundButton();
 
   /** El formulario de preparación se oculta sólo mientras hay una ronda viva. */
   function syncSetup() {
@@ -97,6 +235,8 @@ export function createRoundView({ role, onStart, onSelect, onClose, onNext, onRe
   function markEnded() {
     if (ended) return;
     ended = true;
+    stopFlame();
+    if (flame && active) applyFlameState(flameState(0, active.durationMs));
     cells.forEach((cell) => { cell.disabled = true; });
     clock.textContent = typeof active?.closedAt === "number" ? "La ronda terminó" : "Tiempo terminado";
     if (admin) {
@@ -156,6 +296,8 @@ export function createRoundView({ role, onStart, onSelect, onClose, onNext, onRe
       ? "Pista de mitad de ronda: una letra de la palabra está marcada."
       : "Pista de mitad de ronda: dos letras de la palabra están marcadas.";
     hintNote.hidden = false;
+    // S22: la pista de mitad de ronda enciende el fuego un instante.
+    flare();
   }
 
   function highlight(from, to) {
@@ -171,6 +313,8 @@ export function createRoundView({ role, onStart, onSelect, onClose, onNext, onRe
   const fromPointer = (event) => point(document.elementFromPoint(event.clientX, event.clientY)?.closest("[data-round-cell]"));
   function commit(from, to) {
     if (!from || !to || !selectionKey(from, to)) { feedback.textContent = "Elegí una línea recta dentro del tablero."; return; }
+    // S21: el AudioContext nace dentro de este toque, que es lo que iOS exige para sonar.
+    answerFeedback?.prime();
     anchor = undefined;
     highlight(from, to);
     void onSelect(from, to);
@@ -264,11 +408,14 @@ export function createRoundView({ role, onStart, onSelect, onClose, onNext, onRe
       const rendered = cells[0]?.getBoundingClientRect?.().width;
       if (Number.isFinite(rendered) && rendered > 0) zoom.value = String(Math.round(rendered));
       if (typeof round.closedAt === "number") markEnded();
+      else startFlame();
     },
     /** No hay ronda viva: la palabra revelada sigue visible hasta la próxima (S15). */
     betweenRounds() {
       active = undefined;
       ended = false;
+      stopFlame();
+      if (flame) flame.root.hidden = true;
       syncSetup();
       // El tablero queda a la vista con la solución marcada; el reloj y los botones se apagan.
       playing.hidden = !hasBoard;
@@ -290,7 +437,35 @@ export function createRoundView({ role, onStart, onSelect, onClose, onNext, onRe
     },
     result(message, score) {
       feedback.textContent = typeof score === "number" ? `${message} ${score} puntos.` : message;
+      delete feedback.dataset.feedbackKind;
       if (typeof score === "number") cells.forEach((cell) => { cell.disabled = true; });
+    },
+    /**
+     * Acierto del jugador (S21): «¡Correcto! +N» con los puntos del servidor, sonido alegre,
+     * vibración breve donde se pueda, confeti que se quita solo y un destello del fuego.
+     */
+    correct(score) {
+      const points = typeof score === "number" ? ` +${score} puntos` : "";
+      feedback.textContent = `¡Correcto!${points}`;
+      feedback.dataset.feedbackKind = "correct";
+      cells.forEach((cell) => { cell.disabled = true; });
+      celebrate();
+      flare();
+      answerFeedback?.correct();
+    },
+    /** Selección equivocada: sólo un tono grave y suave; no hay castigo visual ni vibración. */
+    wrong(message) {
+      feedback.textContent = message;
+      feedback.dataset.feedbackKind = "wrong";
+      answerFeedback?.wrong();
+    },
+    /** Cierre de la vista: no queda ningún bucle, temporizador ni audio abierto. */
+    dispose() {
+      stopFlame();
+      if (flareTimer !== undefined) { clearTimeout(flareTimer); flareTimer = undefined; }
+      if (confettiTimer !== undefined) { clearTimeout(confettiTimer); confettiTimer = undefined; }
+      root.querySelector("[data-round-confetti]")?.remove();
+      answerFeedback?.dispose();
     },
     leaderboard(entries) {
       if (!scores) return;

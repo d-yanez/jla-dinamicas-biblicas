@@ -50,7 +50,7 @@ export function renderLobbyScreen({ role, params, setup }) {
 	try {
 		liveConfig = resolveLiveMode({ mode: params.mode, hostname: location.hostname, origin: location.origin, basePath: pageBasePath() });
 	} catch (error) { modeError = error; }
-	const view = createLobbyView({ role, code: params.code, mode: liveConfig?.mode, audioBase: pageBasePath(), actions: {
+	const view = createLobbyView({ role, code: params.code, mode: liveConfig?.mode, audioBase: pageBasePath(), now: () => Date.now() + serverOffset, actions: {
 		authenticate: () => run(authenticate, { timeoutMs: HOST_SIGN_IN_TIMEOUT_MS }), create: (title) => run((alive) => create(title, alive)),
 		join: (input) => run((alive) => join(input, alive)),
 		startRound: (input) => run(async () => {
@@ -79,9 +79,19 @@ export function renderLobbyScreen({ role, params, setup }) {
 			if (Date.now() - lastGuessAt < 1_000) { view.roundResult("Esperá un segundo antes de intentar otra selección."); return; }
 			lastGuessAt = Date.now();
 			const result = await client.submitAnswer(room.roomId, start, end);
-			if (!result.accepted) { view.roundResult(result.reason); return; }
+			if (!result.accepted) {
+				// S21: una selección equivocada suena grave y suave; el resto son sólo avisos.
+				if (result.wrong) view.roundWrong(result.reason);
+				else view.roundResult(result.reason);
+				return;
+			}
 			const calculated = client.roundScore(roundSnapshot, result.receipt);
-			if (calculated.ok) view.roundResult(result.alreadyCredited ? "Respuesta ya registrada:" : "¡Correcto!", calculated.score);
+			if (calculated.ok) {
+				// S21: el acierto del jugador lleva su propio texto, sonido y confeti; el anfitrión
+				// y la pantalla pública conservan el texto de siempre y nunca reproducen audio.
+				if (role === "player" && !result.alreadyCredited) view.roundCorrect(calculated.score);
+				else view.roundResult(result.alreadyCredited ? "Respuesta ya registrada:" : "¡Correcto!", calculated.score);
+			}
 			showCumulative();
 		}),
 		lock: () => run(async () => { await client.setLocked(room.roomId, !snapshot?.locked); view.say("Se actualizó el ingreso a la sala."); }),
@@ -579,7 +589,7 @@ export function renderLobbyScreen({ role, params, setup }) {
 		clearTimeout(expiryTimer);
 		clearInterval(roundTimer);
 		clearHintTimer();
-		view.disposeMusic?.();
+		view.dispose?.();
 		for (const stop of stops) stop();
 		stops.clear();
 		await client?.dispose();

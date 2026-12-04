@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { answerCells, hintCells, prepareRound, selectionKey, scoreReceipt } from "../src/live/round/model.js";
+import { FLAME_FAST_FLICKER_MS, FLAME_MIN_SCALE, FLAME_SLOW_FLICKER_MS, flameState } from "../src/live/round/flame.js";
 
 const letters = Array(144).fill("A");
 letters[1] = "F";
@@ -124,6 +125,47 @@ test("la solución revelada son sólo las celdas de la palabra anunciada", async
 	assert.deepEqual(answerCells("r11c11-r11c10"), [143, 142], "también se lee hacia atrás en el borde");
 	assert.deepEqual(answerCells("r11c10-r11c11"), [142, 143], "el borde inferior también se lee");
 	assert.equal(answerCells("r12c12-r12c13"), null, "la fila 12 está fuera del tablero");
+});
+
+test("el fuego encoge y pasa de amarillo a naranja y rojo con el tiempo restante", () => {
+  // S22: la llama se calcula sólo con el tiempo que queda de la ronda, sin escribir nada.
+  const start = flameState(60_000, 60_000);
+  assert.deepEqual(start, {
+    remainingMs: 60_000, fraction: 1, stage: "yellow", scale: 1,
+    lastFive: false, ended: false, flickerMs: FLAME_SLOW_FLICKER_MS,
+  });
+  assert.equal(flameState(39_000, 60_000).stage, "orange");
+  assert.equal(flameState(24_000, 60_000).stage, "orange");
+  assert.equal(flameState(18_000, 60_000).stage, "red");
+  const ember = flameState(0, 60_000);
+  assert.equal(ember.stage, "ember");
+  assert.equal(ember.ended, true);
+  assert.equal(ember.lastFive, false, "una brasa apagada ya no parpadea");
+  assert.equal(ember.flickerMs, 0);
+  assert.equal(ember.scale, FLAME_MIN_SCALE);
+  // El tamaño baja con el tiempo restante y nunca sale de su rango.
+  const scales = [60_000, 45_000, 30_000, 15_000, 1].map((milliseconds) => flameState(milliseconds, 60_000).scale);
+  for (let index = 1; index < scales.length; index += 1) assert.ok(scales[index] < scales[index - 1], `el fuego encoge: ${scales.join(", ")}`);
+  assert.ok(scales.every((scale) => scale >= FLAME_MIN_SCALE && scale <= 1), `tamaño acotado: ${scales.join(", ")}`);
+  assert.equal(flameState(999_999, 60_000).remainingMs, 60_000, "nunca se pasa de la duración de la ronda");
+});
+
+test("el fuego parpadea más rápido en los últimos cinco segundos", () => {
+  assert.equal(flameState(30_000, 30_000).lastFive, false);
+  assert.equal(flameState(5_001, 30_000).lastFive, false, "el límite son exactamente 5 s");
+  assert.equal(flameState(5_000, 30_000).lastFive, true);
+  assert.equal(flameState(4_000, 30_000).lastFive, true);
+  assert.equal(flameState(4_000, 30_000).flickerMs, FLAME_FAST_FLICKER_MS);
+  assert.ok(FLAME_FAST_FLICKER_MS < FLAME_SLOW_FLICKER_MS, "el parpadeo final es más rápido");
+  assert.equal(flameState(4_000, 30_000).ended, false);
+  assert.equal(flameState(0, 30_000).lastFive, false, "terminado no es «últimos 5 s»");
+});
+
+test("sin una duración válida no se dibuja ningún fuego", () => {
+  for (const input of [[3_000, 0], [3_000, -1], [Number.NaN, 1_000], ["3", 1_000], [3_000, "1_000"], [3_000, undefined], [undefined, 1_000]]) {
+    assert.equal(flameState(...input), null, `entrada inválida: ${JSON.stringify(input)}`);
+  }
+  assert.equal(flameState(-500, 1_000).remainingMs, 0, "un tiempo negativo se lee como terminado");
 });
 
 test("un tablero de 20 × 20 ya no se anuncia como ronda del tablero en vivo", () => {
