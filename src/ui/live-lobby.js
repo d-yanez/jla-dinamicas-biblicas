@@ -1,6 +1,15 @@
 // Lobby presentation only. Untrusted aliases and messages are always text nodes.
 import { el } from "./dom.js";
 import { AVATAR_IDS, lobbyCopy } from "../live/lobby/index.js";
+import {
+	MUSIC_DEFAULT_VOLUME,
+	initialMusicState,
+	musicSource,
+	musicTrack,
+	readStoredVolume,
+	reduceMusicState,
+	writeStoredVolume,
+} from "../live/audio/music.js";
 import { createRoundView } from "./live-round.js";
 
 const AVATARS = {
@@ -23,7 +32,85 @@ function saveCsv(filename, text) {
 	setTimeout(() => URL.revokeObjectURL(url), 5_000);
 }
 
-export function createLobbyView({ role, code = "", mode, actions }) {
+/**
+ * Música de fondo (S14): sólo en la pantalla pública y en el anfitrión, nunca en el teléfono
+ * del jugador. Arranca en pausa y muda porque los navegadores bloquean el autoplay; el volumen
+ * se recuerda en este navegador y cada pista se repite en bucle. Los archivos son del mismo
+ * sitio: no hay pedidos a ninguna otra red.
+ */
+function createMusicControls({ audioBase = "" } = {}) {
+	let storage;
+	try { storage = globalThis.localStorage; } catch { storage = undefined; }
+	let state = initialMusicState({ volume: readStoredVolume(storage) });
+	let shownIndex = 0;
+	const audio = el("audio", {
+		"data-music-audio": "", src: musicSource(musicTrack(state.index), audioBase),
+		loop: true, preload: "none", muted: true, hidden: true,
+	});
+	const title = el("p", { class: "live-music__title", "data-music-title": "", "aria-live": "polite" });
+	const toggle = el("button", {
+		class: "btn btn--ghost live-music__button", type: "button", "data-action": "music-toggle",
+		"aria-label": "Reproducir música", onclick: () => dispatch({ type: "toggle" }),
+	}, "Reproducir música");
+	const next = el("button", {
+		class: "btn btn--ghost live-music__button", type: "button", "data-action": "music-next",
+		"aria-label": "Siguiente pista", onclick: () => dispatch({ type: "next" }),
+	}, "Siguiente pista");
+	const volume = el("input", {
+		class: "live-music__volume", id: "live-music-volume", "data-music-volume": "", type: "range",
+		min: "0", max: "100", step: "5", value: String(Math.round(state.volume * 100)),
+		oninput: () => dispatch({ type: "volume", value: Number(volume.value) / 100 }),
+	});
+	const volumeValue = el("output", { for: "live-music-volume", "data-music-volume-value": "", "aria-live": "off" });
+	const root = el("section", { class: "panel live-music", "data-music": "", "aria-label": "Música de fondo" },
+		el("h2", { class: "live-music__heading" }, "Música de fondo"), title,
+		audio,
+		el("div", { class: "live-music__actions" }, toggle, next),
+		el("div", { class: "live-music__volume-row" },
+			el("label", { class: "field__label", for: "live-music-volume" }, "Volumen de la música"), volume, volumeValue));
+
+	function describeTrack() {
+		const track = musicTrack(state.index);
+		title.textContent = `${track.title} — ${track.artist} · ${track.license}`;
+		title.dataset.musicTrack = track.id;
+	}
+	function apply() {
+		if (state.index !== shownIndex) {
+			shownIndex = state.index;
+			audio.src = musicSource(musicTrack(state.index), audioBase);
+			describeTrack();
+		}
+		audio.loop = true;
+		audio.muted = state.muted;
+		audio.volume = state.volume;
+		toggle.textContent = state.playing ? "Pausar música" : "Reproducir música";
+		toggle.setAttribute("aria-label", toggle.textContent);
+		volume.value = String(Math.round(state.volume * 100));
+		volumeValue.textContent = `${Math.round(state.volume * 100)} %`;
+	}
+	function dispatch(action) {
+		state = reduceMusicState(state, action);
+		if (action.type === "volume") writeStoredVolume(storage, state.volume);
+		apply();
+		if (state.playing) {
+			// Un toque real habilita el audio; si el navegador igual lo bloquea, los controles siguen.
+			Promise.resolve(audio.play?.()).catch(() => {});
+		} else {
+			audio.pause?.();
+		}
+	}
+	describeTrack();
+	apply();
+	return {
+		root,
+		dispose() {
+			audio.pause?.();
+			audio.removeAttribute("src");
+		},
+	};
+}
+
+export function createLobbyView({ role, code = "", mode, actions, audioBase = "" }) {
 	const admin = role === "admin";
 	const projector = role === "viewer";
 	// Los textos salen del modo resuelto (T4): el emulador avisa que Firebase está emulado y el
@@ -95,14 +182,20 @@ export function createLobbyView({ role, code = "", mode, actions }) {
 		onSelect: actions.selectAnswer,
 		onClose: actions.closeRound,
 		onNext: actions.nextRound,
+		onReveal: actions.revealSolution,
 	});
 	room.append(round.root);
+	// S14: la música sólo vive en la pantalla pública y en el anfitrión.
+	const music = admin || projector ? createMusicControls({ audioBase }) : null;
+	if (music) room.append(music.root);
 	const lock = admin ? el("button", { class: "btn btn--ghost", type: "button", "data-action": "lock", onclick: () => actions.lock() }, "Bloquear ingreso") : null;
 	// S12: primero se descarga el ranking y recién después se borra la partida (dos pasos).
 	const end = admin ? el("button", { class: "btn btn--ghost", type: "button", "data-action": "end", onclick: () => actions.end() }, "Terminar y borrar la partida") : null;
 	const release = admin ? el("button", { class: "btn btn--ghost", type: "button", "data-action": "release", onclick: () => actions.release() }, "Liberar pantallas públicas") : null;
 	if (admin) people.append(el("div", { class: "form-actions" }, lock, release, end));
-	root.append(room, el("a", { class: "btn btn--ghost", href: "#/" }, "Volver al inicio"));
+	root.append(room);
+	// T6b/S16: el jugador y la pantalla pública no reciben ninguna salida al resto del sitio.
+	if (admin) root.append(el("a", { class: "btn btn--ghost", href: "#/" }, "Volver al inicio"));
 
 	function setBusy(value) {
 		busy = value;
@@ -128,6 +221,8 @@ export function createLobbyView({ role, code = "", mode, actions }) {
 		},
 		tickRound: (now) => round.tick(now),
 		roundBetween: () => round.betweenRounds(),
+		/** Solución revelada (S15): la clave que ya validó el servidor contra la privada. */
+		roundReveal: (answerKey) => round.reveal(answerKey),
 		roundRanking: (entries) => round.ranking(entries),
 		roundAccumulated: (text) => round.accumulated(text),
 		roundResult: (message, score) => round.result(message, score),
@@ -146,6 +241,22 @@ export function createLobbyView({ role, code = "", mode, actions }) {
 			say(message ?? "Tu cuenta de Google no está en la lista de anfitriones autorizados.", true);
 			createForm.hidden = true;
 		},
+		/**
+		 * Final de la partida para el jugador y la pantalla pública (S16): sólo el agradecimiento,
+		 * el mensaje del estado y, si se conoce, el puntaje final. Sin «Volver al inicio», sin
+		 * enlaces a los juegos clásicos y sin controles de la partida.
+		 */
+		finished({ message, score = null } = {}) {
+			const panel = el("section", {
+				class: "panel live-lobby__final", "data-live-finished": "", "aria-labelledby": "live-final-title",
+			},
+			el("h2", { class: "live-lobby__final-title", id: "live-final-title" }, "¡Gracias por tu participación!"),
+			message ? el("p", { class: "notice notice--warn", role: "alert" }, message) : null,
+			score ? el("p", { class: "live-lobby__final-score", "data-live-final-score": "", role: "status" }, score) : null);
+			music?.dispose();
+			root.replaceChildren(panel);
+			root.setAttribute("aria-busy", "false");
+		},
 		block(message) {
 			say(message, true); joinForm.hidden = true; createForm.hidden = true; if (login) login.hidden = true;
 			connection.textContent = "Esta sala no está disponible para esta sesión.";
@@ -160,6 +271,7 @@ export function createLobbyView({ role, code = "", mode, actions }) {
 			if (member) mine.textContent = `${member.alias} · tu lugar es el ${Number(member.seat) + 1}.`;
 		},
 		showQr(dataUrl) { qr.src = dataUrl; qr.hidden = false; },
+		disposeMusic() { music?.dispose(); },
 		draw(snapshot, uid) {
 			title.textContent = snapshot.title || "JLA Live · sala de espera";
 			count.textContent = `${snapshot.seatsTaken ?? 0}/30 participantes · ${snapshot.connectedCount ?? 0} conectados`;

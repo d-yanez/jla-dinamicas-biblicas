@@ -2,7 +2,7 @@
 import { createLobbyView } from "../ui/live-lobby.js";
 import { toHash } from "../core/router.js";
 import {
-	createLiveClient, createJoinQrDataUrl, hostAllowlistMessage, liveRoomLinks,
+	createLiveClient, createJoinQrDataUrl, hostAllowlistMessage, hostReadyMessage, liveRoomLinks,
 	prepareBoardArtifact, resolveLiveMode, isRoomId, buildCumulativeRanking, buildRankingCsv, LIVE_ERROR,
 } from "./lobby/index.js";
 import { HOST_SIGN_IN_TIMEOUT_MS, OPERATION_TIMEOUT_MS } from "./lobby/timeouts.js";
@@ -33,6 +33,8 @@ export function renderLobbyScreen({ role, params, setup }) {
 	let receipts;
 	let ownReceipt;
 	let archives;
+	let liveReveal;
+	let lastRanking = [];
 	let serverOffset = 0;
 	let lastGuessAt = 0;
 	const stops = new Set();
@@ -44,7 +46,7 @@ export function renderLobbyScreen({ role, params, setup }) {
 	try {
 		liveConfig = resolveLiveMode({ mode: params.mode, hostname: location.hostname, origin: location.origin, basePath: pageBasePath() });
 	} catch (error) { modeError = error; }
-	const view = createLobbyView({ role, code: params.code, mode: liveConfig?.mode, actions: {
+	const view = createLobbyView({ role, code: params.code, mode: liveConfig?.mode, audioBase: pageBasePath(), actions: {
 		authenticate: () => run(authenticate, { timeoutMs: HOST_SIGN_IN_TIMEOUT_MS }), create: (title) => run((alive) => create(title, alive)),
 		join: (input) => run((alive) => join(input, alive)),
 		startRound: (input) => run(async () => {
@@ -55,6 +57,11 @@ export function renderLobbyScreen({ role, params, setup }) {
 		closeRound: () => run(async () => {
 			await client.closeRound(room.roomId);
 			view.say("Ronda cerrada. Cuando quieras, anunciá la siguiente palabra.");
+		}),
+		// S15: la palabra terminó y el anfitrión publica su ubicación para todos.
+		revealSolution: () => run(async () => {
+			await client.revealSolution(room.roomId);
+			view.say("Solución revelada: todos la ven marcada en el tablero.");
 		}),
 		nextRound: () => run(async (alive) => {
 			const archived = await client.archiveRound(room.roomId);
@@ -111,6 +118,21 @@ export function renderLobbyScreen({ role, params, setup }) {
 	} });
 
 	function block(message) { terminal = true; view.block(message); }
+	/**
+	 * Final de la partida para el jugador y la pantalla pública (S16): el agradecimiento, el
+	 * mensaje del estado y el último puntaje conocido. No hay «Volver al inicio» ni enlaces al
+	 * resto del sitio; el anfitrión conserva su salida.
+	 */
+	function finish(message) {
+		if (disposed || terminal) return;
+		terminal = true;
+		view.finished({ message, score: role === "player" ? finalScoreText() : null });
+	}
+	function finalScoreText() {
+		const uid = client?.uid?.();
+		const mine = lastRanking.find((row) => row.uid === uid);
+		return mine ? `Tu puntaje final: ${mine.score} puntos · puesto ${mine.position} de ${lastRanking.length}` : null;
+	}
 	// Un participante o una pantalla pública pierde el acceso cuando la sala se borra (S12) o
 	// cuando el anfitrión libera su cupo. La relectura de metadatos distingue esa pérdida de un
 	// error transitorio: la sala viva sigue siendo legible para sus miembros.
@@ -127,13 +149,13 @@ export function renderLobbyScreen({ role, params, setup }) {
 			if (role === "player") {
 				const ban = await client.readOwnBan(currentRoom.roomId).catch(() => null);
 				if (disposed || terminal) return;
-				if (ban) { block("El administrador te sacó de esta sala. Esta identidad no puede volver a entrar."); return; }
+				if (ban) { finish("El administrador te sacó de esta sala. Esta identidad no puede volver a entrar."); return; }
 				// Mejor esfuerzo: el intento de código vencido propio no queda guardado (S12).
 				void client.clearStaleCodeAttempt().catch(() => {});
-				block("La partida terminó: el anfitrión cerró la sala y borró sus datos. Pedile el código de la próxima.");
+				finish("La partida terminó: el anfitrión cerró la sala y borró sus datos. Pedile el código de la próxima.");
 				return;
 			}
-			block("La partida terminó o el anfitrión liberó esta pantalla pública. Recargá la página para volver a entrar.");
+			finish("La partida terminó o el anfitrión liberó esta pantalla pública. Gracias por acompañar la partida.");
 		})();
 	}
 	function reportError(error) {
@@ -156,8 +178,12 @@ export function renderLobbyScreen({ role, params, setup }) {
 			]);
 		} catch (error) {
 			if (alive()) {
-				if (error?.code === LIVE_ERROR.banned) block(error.message);
-				else view.say(error?.message ?? "No se pudo completar la operación local.", true);
+				// Una identidad expulsada también termina en el agradecimiento (S16): no vuelve a
+				// ver la sala ni recibe enlaces al resto del sitio.
+				if (error?.code === LIVE_ERROR.banned) {
+					if (role === "admin") block(error.message);
+					else finish(error.message);
+				} else view.say(error?.message ?? "No se pudo completar la operación local.", true);
 			}
 		} finally {
 			clearTimeout(timer);
@@ -251,6 +277,9 @@ export function renderLobbyScreen({ role, params, setup }) {
 	function showCumulative() {
 		if (disposed || terminal) return;
 		const ranking = cumulativeRanking();
+		// Se recuerda el último ranking con puntaje: cuando la sala se borra, el jugador igual
+		// ve su total final en la pantalla de agradecimiento (S16).
+		if (ranking.some((row) => row.score > 0)) lastRanking = ranking;
 		view.roundRanking(ranking);
 		if (role !== "player") return;
 		const uid = client?.uid?.();
@@ -271,6 +300,25 @@ export function renderLobbyScreen({ role, params, setup }) {
 		} catch (error) {
 			reportError(error);
 		}
+	}
+
+	/**
+	 * Solución revelada (S15): con una ronda viva se marca la de esa ronda; entre rondas se
+	 * mantiene la última revelación archivada hasta que empieza la palabra siguiente.
+	 */
+	function latestArchiveReveal() {
+		const entries = Object.values(archives ?? {})
+			.filter((archive) => archive && typeof archive === "object" && Number.isFinite(archive.openedAt))
+			.sort((left, right) => right.openedAt - left.openedAt);
+		for (const archive of entries) {
+			if (typeof archive?.reveal?.answer === "string") return archive.reveal;
+		}
+		return null;
+	}
+	function applyReveal() {
+		if (disposed || terminal) return;
+		const reveal = roundSnapshot ? liveReveal : latestArchiveReveal();
+		view.roundReveal(reveal?.answer ?? null);
 	}
 
 	function links(code) {
@@ -296,18 +344,21 @@ export function renderLobbyScreen({ role, params, setup }) {
 	async function activate({ roomId, code, member, recovered = false }) {
 		if (disposed) return;
 		room = { roomId, code };
+		liveReveal = null;
 		const urls = links(code);
 		view.showRoom({ code, member, ...urls });
 		stops.add(client.subscribeLobby(roomId, (state) => {
 			if (disposed || terminal) return;
 			snapshot = state; view.draw(state, client.uid()); showScores(); showCumulative();
 			if (state.status === "GAME_CANCELLED") {
-				if (role !== "admin") block("El administrador cerró la sala.");
-				else view.say("El administrador cerró la sala.");
+				if (role !== "player" && role !== "viewer") view.say("El administrador cerró la sala.");
+				else finish("El administrador cerró la sala.");
 			}
 			clearTimeout(expiryTimer);
 			if (Number.isFinite(state.expiresAt)) expiryTimer = setTimeout(() => {
-				if (!disposed) block("La sala venció. Pedile al administrador un código nuevo.");
+				if (disposed || terminal) return;
+				if (role === "admin") block("La sala venció. Pedile al administrador un código nuevo.");
+				else finish("La sala venció. Pedile al administrador un código nuevo.");
 			}, Math.max(0, state.expiresAt - Date.now()));
 		}, reportError));
 		stops.add(client.subscribeServerOffset((value) => { serverOffset = value; }, reportError));
@@ -315,6 +366,12 @@ export function renderLobbyScreen({ role, params, setup }) {
 		stops.add(client.subscribeRoundArchives(roomId, (value) => {
 			archives = value ?? {};
 			showCumulative();
+			if (!roundSnapshot) applyReveal();
+		}, reportError));
+		stops.add(client.subscribeRoundReveal(roomId, (value) => {
+			if (disposed || terminal) return;
+			liveReveal = value ?? null;
+			applyReveal();
 		}, reportError));
 		stops.add(client.subscribeRound(roomId, (value) => {
 			if (disposed || terminal) return;
@@ -324,9 +381,11 @@ export function renderLobbyScreen({ role, params, setup }) {
 				clearInterval(roundTimer); roundTimer = undefined;
 				view.roundBetween();
 				showCumulative();
+				applyReveal();
 				return;
 			}
 			view.drawRound(roundSnapshot);
+			applyReveal();
 			view.tickRound(Date.now() + serverOffset);
 			showScores(); showOwnScore(); showCumulative();
 			if (!roundTimer) roundTimer = setInterval(() => {
@@ -347,7 +406,7 @@ export function renderLobbyScreen({ role, params, setup }) {
 			const checkBan = () => {
 				if (disposed || terminal) return;
 				void client.readOwnBan(roomId).then((ban) => {
-					if (ban && !disposed && !terminal) block("El administrador te sacó de esta sala. Esta identidad no puede volver a entrar.");
+					if (ban && !disposed && !terminal) finish("El administrador te sacó de esta sala. Esta identidad no puede volver a entrar.");
 				}).catch(reportError);
 			};
 			stops.add(client.subscribeOwnMember(roomId, (current) => {
@@ -358,7 +417,7 @@ export function renderLobbyScreen({ role, params, setup }) {
 				if (disposed || terminal) return;
 				void client.readOwnBan(roomId).then((ban) => {
 					if (disposed || terminal) return;
-					if (ban) block("El administrador te sacó de esta sala. Esta identidad no puede volver a entrar.");
+					if (ban) finish("El administrador te sacó de esta sala. Esta identidad no puede volver a entrar.");
 					else reportError(error);
 				}).catch(reportError);
 			}));
@@ -392,7 +451,7 @@ export function renderLobbyScreen({ role, params, setup }) {
 		} else {
 			const approved = prepareBoardArtifact(setup).ok;
 			view.adminReady(approved);
-			view.say(approved ? "Cuenta demo autorizada. Ya podés crear la sala con el tablero aprobado." : "Primero configurá y aprobá un tablero en este navegador.", !approved);
+			view.say(approved ? hostReadyMessage(created.config.mode) : "Primero configurá y aprobá un tablero en este navegador.", !approved);
 		}
 	}
 
@@ -447,6 +506,7 @@ export function renderLobbyScreen({ role, params, setup }) {
 		disposed = true; operation += 1;
 		clearTimeout(expiryTimer);
 		clearInterval(roundTimer);
+		view.disposeMusic?.();
 		for (const stop of stops) stop();
 		stops.clear();
 		await client?.dispose();

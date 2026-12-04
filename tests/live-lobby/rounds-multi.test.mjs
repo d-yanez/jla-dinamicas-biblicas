@@ -146,6 +146,7 @@ test("una sala acepta la segunda ronda sólo después de archivar la primera", a
 	assert.equal(archived.durationMs, closed.durationMs);
 	assert.equal(archived.receipts[player.uid], receipt.receivedAt, "el archivo copia la marca de tiempo del servidor");
 	assert.equal(JSON.stringify(archived).includes("answer"), false, "el archivo no guarda soluciones");
+	assert.equal(archived.reveal, undefined, "sin revelación del anfitrión el archivo no guarda la ubicación (S15)");
 	assert.equal(await ownerGet(paths(roomId).round), null, "la ronda viva se borra al archivar");
 
 	const second = prepareRound({ board, wordId: setup.words[1].id });

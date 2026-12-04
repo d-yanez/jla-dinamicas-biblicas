@@ -24,6 +24,32 @@ export function selectionKey(start, end) {
   return `r${start.row}c${start.col}-r${end.row}c${end.col}`;
 }
 
+/** Clave de selección tal como la valida el servidor: dos coordenadas dentro de 20x20. */
+const ANSWER_KEY_PATTERN = /^r([0-9]|1[0-9])c([0-9]|1[0-9])-r([0-9]|1[0-9])c([0-9]|1[0-9])$/u;
+
+/**
+ * Celdas de una solución revelada (S15): sólo las de esa palabra, en orden. La clave usa el
+ * mismo formato que ya valida el servidor (`rXcY-rXcY`) y sólo admite líneas rectas, así que
+ * una revelación publicada nunca puede marcar el tablero entero ni otra palabra.
+ */
+export function answerCells(answerKey, size = SOPA_SIZE) {
+	if (typeof answerKey !== "string") return null;
+	const match = ANSWER_KEY_PATTERN.exec(answerKey);
+	if (!match) return null;
+	const start = { row: Number(match[1]), col: Number(match[2]) };
+	const end = { row: Number(match[3]), col: Number(match[4]) };
+	if (!validPoint(start) || !validPoint(end)) return null;
+	if (start.row >= size || start.col >= size || end.row >= size || end.col >= size) return null;
+	const dr = end.row - start.row;
+	const dc = end.col - start.col;
+	if (dr === 0 && dc === 0) return null;
+	if (dr !== 0 && dc !== 0 && Math.abs(dr) !== Math.abs(dc)) return null;
+	const steps = Math.max(Math.abs(dr), Math.abs(dc));
+	const rowStep = Math.sign(dr);
+	const colStep = Math.sign(dc);
+	return Array.from({ length: steps + 1 }, (_, step) => (start.row + rowStep * step) * size + start.col + colStep * step);
+}
+
 /** Never place the seed, word IDs, or coordinates in a participant-readable node. */
 export function prepareRound({ board, wordId, durationMs = ROUND_DEFAULT_DURATION_MS } = {}) {
   if (!Number.isInteger(durationMs) || durationMs < ROUND_MIN_DURATION_MS || durationMs > ROUND_MAX_DURATION_MS || durationMs % 1000 !== 0) {

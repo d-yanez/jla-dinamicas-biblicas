@@ -40,3 +40,14 @@ const SHARED_COPY = Object.freeze({
 export function lobbyCopy(mode) {
 	return mode === "emulator" ? Object.freeze({ ...EMULATOR_COPY, ...SHARED_COPY }) : Object.freeze({ ...PUBLIC_COPY, ...SHARED_COPY });
 }
+
+/**
+ * Mensaje cuando el anfitrión ya está autorizado y puede crear la sala. En el sitio publicado
+ * no se habla de una «cuenta demo»: esa persona entró con su cuenta de Google real y la frase
+ * se lee en un teléfono durante una partida. El emulador conserva su texto de siempre.
+ */
+export function hostReadyMessage(mode) {
+	return mode === "emulator"
+		? "Cuenta demo autorizada. Ya podés crear la sala con el tablero aprobado."
+		: "Anfitrión autorizado. Ya podés crear la sala con el tablero aprobado.";
+}

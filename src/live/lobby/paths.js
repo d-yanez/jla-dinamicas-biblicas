@@ -232,6 +232,16 @@ export function roundPrivatePath(roomId, field) {
 	return field === undefined ? base : `${base}/${required(field, /^[A-Za-z0-9]{2,16}$/, "el campo privado de la ronda")}`;
 }
 
+/**
+ * Solución revelada de la ronda viva (S15): la ubicación de la palabra que ya terminó. La
+ * escribe sólo el anfitrión dueño, sólo después del cierre y sólo con el valor privado; desde
+ * ese momento la leen el anfitrión, los jugadores y la pantalla pública.
+ */
+export function roundRevealPath(roomId, field) {
+	const base = `${roundPath(roomId)}/reveal`;
+	return field === undefined ? base : `${base}/${required(field, /^[A-Za-z]{2,16}$/, "el campo de la solución revelada")}`;
+}
+
 export function roundAttemptsPath(roomId) {
 	return `${roundPath(roomId)}/attempts`;
 }
@@ -259,6 +269,12 @@ export function roundArchiveReceiptsPath(roomId, index) {
 
 export function roundArchiveReceiptPath(roomId, index, uid) {
 	return `${roundArchiveReceiptsPath(roomId, index)}/${required(uid, UID_PATTERN, "el jugador")}`;
+}
+
+/** Revelación copiada al archivo: sobrevive entre rondas junto con la palabra jugada. */
+export function roundArchiveRevealPath(roomId, index, field) {
+	const base = `${roundArchivePath(roomId, index)}/reveal`;
+	return field === undefined ? base : `${base}/${required(field, /^[A-Za-z]{2,16}$/, "el campo de la solución archivada")}`;
 }
 
 /** Palabras ya anunciadas en la sala: `<PALABRA> = true`, escritas una sola vez por el anfitrión. */
@@ -309,3 +325,5 @@ export const MEMBER_FIELDS = Object.freeze(["uid", "alias", "avatar", "seat", "j
 export const VIEWER_FIELDS = Object.freeze(["uid", "slot", "since", "schema", "role"]);
 export const PRESENCE_FIELDS = Object.freeze(["id", "at", "schema"]);
 export const BAN_FIELDS = Object.freeze(["uid", "at", "by", "schema"]);
+/** Hojas de la revelación: la ubicación de la palabra y la marca del servidor. */
+export const REVEAL_FIELDS = Object.freeze(["answer", "at"]);

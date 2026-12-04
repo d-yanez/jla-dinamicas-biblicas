@@ -1427,3 +1427,157 @@ test("el ingreso del anfitrión con Google espera a la persona y el resto de las
 	assert.equal((source.match(/timeoutMs: HOST_SIGN_IN_TIMEOUT_MS/gu) ?? []).length, 1, "ninguna otra operación usa el límite largo");
 	assert.match(source, /setTimeout\([^]*?timeoutMs\)/u, "el temporizador usa el límite recibido");
 });
+
+// --- solución revelada (T6b/S15) -------------------------------------------
+
+test("la revelación es un payload de dos hojas con el reloj del servidor", async () => {
+	const { buildRevealUpdate } = await import("../src/live/lobby/updates.js");
+	const { roundRevealPath } = await import("../src/live/lobby/paths.js");
+	const roomId = "sala-de-prueba";
+	const update = buildRevealUpdate({ roomId, answerKey: "r0c0-r0c3" });
+	assert.deepEqual(update, {
+		[roundRevealPath(roomId, "answer")]: "r0c0-r0c3",
+		[roundRevealPath(roomId, "at")]: SERVER_TIMESTAMP,
+	});
+	assert.equal(Object.keys(update).length, 2, "no escribe nada más que la solución y su marca");
+	assert.throws(() => buildRevealUpdate({ roomId }), TypeError, "sin solución no hay payload");
+	assert.throws(() => buildRevealUpdate({ roomId, answerKey: "no-es-una-clave" }), TypeError);
+	assert.throws(() => buildRevealUpdate({ roomId, answerKey: "r0c0-r2c3" }), TypeError, "la línea debe ser recta");
+	assert.throws(() => buildRevealUpdate({ roomId: "sala/mala", answerKey: "r0c0-r0c3" }), TypeError, "la ruta no admite segmentos");
+	assert.equal(roundRevealPath(roomId), `rooms/${roomId}/round/reveal`);
+});
+
+test("la revelación archivada copia exactamente la publicada y nunca la inventa", async () => {
+	const { buildRoundArchiveUpdate } = await import("../src/live/lobby/updates.js");
+	const roomId = "sala-de-prueba";
+	const round = { target: "CRUZ", openedAt: 1_000, durationMs: 30_000 };
+	const without = buildRoundArchiveUpdate({ roomId, index: 0, round, receipts: {} });
+	assert.equal(Object.keys(without).some((path) => path.includes("/reveal/")), false, "sin revelación no se archiva ninguna");
+	assert.equal(without[`rooms/${roomId}/round`], null, "la ronda viva se borra en la misma escritura");
+
+	const reveal = { answer: "r0c0-r0c3", at: 1_500 };
+	const withReveal = buildRoundArchiveUpdate({ roomId, index: 0, round, receipts: { ana: { receivedAt: 1_200 } }, reveal });
+	assert.equal(withReveal[`rooms/${roomId}/rounds/0/reveal/answer`], "r0c0-r0c3");
+	assert.equal(withReveal[`rooms/${roomId}/rounds/0/reveal/at`], 1_500);
+	assert.equal(withReveal[`rooms/${roomId}/rounds/0/receipts/ana`], 1_200, "los comprobantes siguen igual");
+	assert.equal(withReveal[`rooms/${roomId}/round`], null);
+	assert.throws(() => buildRoundArchiveUpdate({ roomId, index: 0, round, receipts: {}, reveal: { answer: "r0c0-r0c3" } }), TypeError, "sin la marca del servidor no hay archivo");
+	assert.throws(() => buildRoundArchiveUpdate({ roomId, index: 0, round, receipts: {}, reveal: { answer: "inventada", at: 1 } }), TypeError);
+});
+
+test("las reglas publican la solución sólo al anfitrión, sólo al terminar y sólo la verdadera", async () => {
+	const { readFileSync } = await import("node:fs");
+	const { roundRevealPath } = await import("../src/live/lobby/paths.js");
+	const rules = JSON.parse(readFileSync(new URL("../firebase/live/database.rules.json", import.meta.url), "utf8")).rules;
+	const room = rules.rooms["$roomId"];
+	const reveal = room.round.reveal;
+	assert.equal(room.round.reveal[".write"], false, "la revelación no se escribe como contenedor");
+	assert.match(reveal[".validate"], /hasChildren\(\['answer','at'\]\)/u, "las dos hojas llegan juntas");
+	const answer = reveal.answer[".write"];
+	assert.match(answer, /allowlist/u, "exige la lista de anfitriones");
+	assert.match(answer, /sign_in_provider/u);
+	assert.match(answer, /meta'\)\.child\('hostUid'\)\.val\(\) === auth\.uid/u, "sólo el anfitrión dueño");
+	assert.match(answer, /round'\)\.child\('public'\)\.child\('closedAt'\)\.isNumber\(\)/u, "vale el cierre del anfitrión");
+	assert.match(answer, /now >= root\.child\('rooms'\).*child\('public'\)\.child\('openedAt'\)\.val\(\) \+ /u, "o el reloj del servidor");
+	assert.match(answer, /durationMs'\)\.val\(\)/u);
+	assert.match(answer, /!data\.exists\(\)/u, "se publica una sola vez");
+	assert.match(answer, /private'\)\.child\('answer0'\)\.val\(\)/u, "el valor es la solución privada");
+	assert.match(answer, /private'\)\.child\('answer1'\)\.val\(\)/u);
+	assert.equal(answer.includes("now <"), false, "no se puede revelar antes del cierre");
+	assert.match(reveal.at[".write"], /newData\.val\(\) === now/u, "la marca la pone el servidor");
+	assert.match(reveal.at[".write"], /!data\.exists\(\)/u);
+	assert.match(reveal[".read"], /hostUid'\)\.val\(\) === auth\.uid/u, "el anfitrión la lee");
+	assert.match(reveal[".read"], /members/u);
+	assert.match(reveal[".read"], /viewers/u);
+
+	const archived = room.rounds["$round"].reveal;
+	assert.equal(archived[".write"], false);
+	const archivedAnswer = archived.answer[".write"];
+	assert.match(archivedAnswer, /\$round\.matches\(\/\^\[0-9\]\$\/\)/u, "índice 0..9");
+	assert.match(archivedAnswer, /!data\.exists\(\)/u, "no se pisa");
+	assert.match(archivedAnswer, /!newData\.parent\(\)\.parent\(\)\.parent\(\)\.parent\(\)\.child\('round'\)\.exists\(\)/u, "archivar borra la ronda viva");
+	assert.match(archivedAnswer, /round'\)\.child\('reveal'\)\.child\('answer'\)\.val\(\)/u, "copia la revelación publicada");
+	assert.match(archivedAnswer, /private'\)\.child\('answer0'\)\.val\(\)/u, "y sigue siendo la solución privada");
+	assert.match(archived.at[".write"], /round'\)\.child\('reveal'\)\.child\('at'\)\.val\(\)/u);
+	assert.equal(room.usedWords[".write"], false, "la marca de palabra usada no se escribe como contenedor");
+	assert.equal(roundRevealPath("sala-de-prueba"), "rooms/sala-de-prueba/round/reveal");
+});
+
+// --- textos del anfitrión listo (T6b) --------------------------------------
+
+test("el mensaje del anfitrión listo cambia según el modo y no menciona la cuenta demo en público", async () => {
+	const { hostReadyMessage } = await import("../src/live/lobby/copy.js");
+	assert.equal(hostReadyMessage("emulator"), "Cuenta demo autorizada. Ya podés crear la sala con el tablero aprobado.");
+	assert.equal(hostReadyMessage("publico"), "Anfitrión autorizado. Ya podés crear la sala con el tablero aprobado.");
+	assert.equal(/cuenta demo/iu.test(hostReadyMessage("publico")), false, "el sitio publicado no habla de una cuenta demo");
+	assert.equal(/demo|emulad|localhost/iu.test(hostReadyMessage("publico")), false);
+	assert.match(lobbyCopy("publico").badge, /JLA Live/u);
+});
+
+// --- música de fondo (T6b/S14) --------------------------------------------
+
+test("la música arranca en pausa y muda, cambia de pista en ciclo y recuerda el volumen", async () => {
+	const music = await import("../src/live/audio/music.js");
+	const start = music.initialMusicState({ count: 3, volume: 0.8 });
+	assert.equal(start.playing, false, "arranca en pausa hasta que alguien toque");
+	assert.equal(start.muted, true, "arranca muda: los navegadores bloquean el autoplay");
+	assert.equal(start.index, 0);
+	assert.equal(start.volume, 0.8);
+
+	const playing = music.reduceMusicState(start, { type: "play" });
+	assert.equal(playing.playing, true);
+	assert.equal(playing.muted, false, "al tocar se reproduce con el volumen recordado");
+	assert.equal(music.reduceMusicState(playing, { type: "pause" }).playing, false);
+	assert.equal(music.reduceMusicState(start, { type: "toggle" }).playing, true);
+	assert.equal(music.reduceMusicState(music.reduceMusicState(start, { type: "toggle" }), { type: "toggle" }).playing, false);
+
+	assert.equal(music.reduceMusicState(start, { type: "next" }).index, 1);
+	assert.equal(music.reduceMusicState({ ...start, index: 2 }, { type: "next" }).index, 0, "la última pista vuelve a la primera");
+	assert.equal(music.reduceMusicState({ ...start, index: 2 }, { type: "previous" }).index, 1);
+	assert.equal(music.reduceMusicState(start, { type: "next" }).playing, false, "cambiar de pista no arranca la reproducción");
+	assert.equal(music.reduceMusicState({ ...start, playing: true }, { type: "next" }).playing, true);
+
+	assert.equal(music.clampMusicVolume(2), 1);
+	assert.equal(music.clampMusicVolume(-1), 0);
+	assert.equal(music.clampMusicVolume("ruidoso"), music.MUSIC_DEFAULT_VOLUME);
+	assert.equal(music.clampMusicVolume(undefined), music.MUSIC_DEFAULT_VOLUME);
+	assert.equal(music.reduceMusicState({ ...start, volume: 0.5 }, { type: "volume", value: 3 }).volume, 1);
+
+	const storage = new Map();
+	const fake = { getItem: (key) => storage.get(key) ?? null, setItem: (key, value) => { storage.set(key, String(value)); } };
+	assert.equal(music.readStoredVolume(fake), music.MUSIC_DEFAULT_VOLUME, "sin valor guardado usa el volumen por defecto");
+	assert.equal(music.writeStoredVolume(fake, 0.35), true);
+	assert.equal(storage.get(music.MUSIC_VOLUME_KEY), "0.35");
+	assert.equal(music.readStoredVolume(fake), 0.35, "el volumen se recuerda en este navegador");
+	assert.equal(music.readStoredVolume({ getItem: () => "no-es-un-numero" }), music.MUSIC_DEFAULT_VOLUME);
+	assert.equal(music.readStoredVolume({ getItem: () => "7" }), 1, "fuera de rango se recorta");
+	assert.equal(music.writeStoredVolume({ setItem: () => { throw new Error("bloqueado"); } }, 0.5), false);
+	assert.equal(music.readStoredVolume(undefined), music.MUSIC_DEFAULT_VOLUME, "sin almacenamiento cae al valor por defecto");
+});
+
+test("las pistas incluidas son instrumentales, cortas, livianas y con crédito verificado", async () => {
+	const { readFile, stat } = await import("node:fs/promises");
+	const music = await import("../src/live/audio/music.js");
+	assert.ok(music.MUSIC_TRACKS.length >= 2 && music.MUSIC_TRACKS.length <= 3, "se incluyen dos o tres pistas");
+	const credits = await readFile(new URL("../assets/audio/CREDITS.md", import.meta.url), "utf8");
+	const ids = new Set();
+	for (const track of music.MUSIC_TRACKS) {
+		assert.equal(ids.has(track.id), false, `la pista ${track.id} es única`);
+		ids.add(track.id);
+		assert.match(track.file, /^[a-z0-9-]+\.mp3$/u, "el archivo final es MP3, compatible con todos los navegadores");
+		assert.match(track.license, /CC0|dominio público|public domain/iu, "la licencia es de dominio público");
+		assert.match(track.source, /^https:\/\/commons\.wikimedia\.org\/wiki\/File:/u, "la fuente es verificable");
+		assert.ok(track.title.length > 0 && track.artist.length > 0);
+		const info = await stat(new URL(`../assets/audio/${track.file}`, import.meta.url));
+		assert.ok(info.size > 0 && info.size <= 3 * 1024 * 1024, `${track.file} pesa ${info.size} B`);
+		assert.ok(credits.includes(track.title), `${track.title} está en CREDITS.md`);
+		assert.ok(credits.includes(track.artist), `${track.artist} está en CREDITS.md`);
+		assert.ok(credits.includes(track.source), "la fuente está en CREDITS.md");
+		assert.ok(credits.includes(track.file), "el archivo está en CREDITS.md");
+	}
+	assert.equal(music.musicSource({ file: "x.mp3" }), "assets/audio/x.mp3", "la ruta es relativa al sitio: sin red externa");
+	assert.equal(music.musicSource({ file: "x.mp3" }, "/jla-dinamicas-biblicas/"), "/jla-dinamicas-biblicas/assets/audio/x.mp3");
+	assert.equal(music.musicSource({ file: "x.mp3" }, "/jla/"), "/jla/assets/audio/x.mp3");
+	assert.equal(music.musicTrack(0).id, music.MUSIC_TRACKS[0].id);
+	assert.equal(music.musicTrack(9), music.MUSIC_TRACKS[0], "un índice fuera de rango vuelve a la primera");
+});

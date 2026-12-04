@@ -44,6 +44,8 @@ import {
 	boardPath,
 	roundPublicPath,
 	roundReceiptsPath,
+	roundRevealPath,
+	roundPrivatePath,
 	roundsPath,
 	usedWordsPath,
 	SERVER_TIMESTAMP,
@@ -75,6 +77,7 @@ import {
 	buildRoundArchiveUpdate,
 	buildRoundCloseUpdate,
 	buildRoundOpenUpdate,
+	buildRevealUpdate,
 	buildStaleCodeAttemptDeleteUpdate,
 	buildViewerUpdate,
 } from "./updates.js";
@@ -660,6 +663,25 @@ export async function createLiveClient(options = {}) {
 	}
 
 	/**
+	 * Solución revelada (S15): el anfitrión publica la ubicación de la palabra que ya
+	 * terminó. El servidor exige que la ronda haya terminado y que el valor sea exactamente
+	 * la solución privada de esa ronda; este método sólo la lee para enviarla.
+	 */
+	async function revealSolution(roomId) {
+		requireSession();
+		if (role !== "admin") throw new LiveError(LIVE_ERROR.notHost, "Sólo el administrador puede mostrar la solución.");
+		const [round, answer0] = await Promise.all([
+			guarded(() => readPath(roundPublicPath(roomId)), LIVE_ERROR.permissionDenied, "No se pudo leer la ronda."),
+			guarded(() => readPath(roundPrivatePath(roomId, "answer0")), LIVE_ERROR.permissionDenied, "No se pudo leer la solución privada."),
+		]);
+		if (!round || typeof round.openedAt !== "number") throw new LiveError(LIVE_ERROR.noRound, "No hay una ronda para mostrar.");
+		const ended = typeof round.closedAt === "number" || Date.now() >= round.openedAt + round.durationMs;
+		if (!ended) throw new LiveError(LIVE_ERROR.roundStillOpen, "La ronda sigue en curso: mostrá la solución cuando termine.");
+		await guarded(() => writeUpdate(buildRevealUpdate({ roomId, answerKey: answer0 })), LIVE_ERROR.permissionDenied, "No se pudo mostrar la solución. Comprobá el estado de la ronda.");
+		return readPath(roundRevealPath(roomId));
+	}
+
+	/**
 	 * Archiva la ronda que ya terminó: copia al ranking acumulado lo que el servidor validó y
 	 * borra la ronda viva en una sola escritura. El servidor exige que la ronda haya terminado
 	 * (reloj del servidor) o que el anfitrión la haya cerrado, así que adelantarse se rechaza.
@@ -669,16 +691,18 @@ export async function createLiveClient(options = {}) {
 		if (role !== "admin") throw new LiveError(LIVE_ERROR.notHost, "Sólo el administrador puede archivar la ronda.");
 		const round = await guarded(() => readPath(roundPublicPath(roomId)), LIVE_ERROR.permissionDenied, "No se pudo leer la ronda.");
 		if (!round || typeof round.openedAt !== "number") throw new LiveError(LIVE_ERROR.noRound, "No hay una ronda terminada para archivar.");
-		const [archives, receipts] = await Promise.all([
+		const [archives, receipts, reveal] = await Promise.all([
 			readPath(roundsPath(roomId)).catch(() => null),
 			readPath(roundReceiptsPath(roomId)).catch(() => null),
+			// La revelación viaja al archivo en la misma escritura; si no hubo, no se inventa.
+			readPath(roundRevealPath(roomId)).catch(() => null),
 		]);
 		const index = nextRoundIndex(archives);
 		if (index === null) {
 			throw new LiveError(LIVE_ERROR.roundsExhausted, `Esta sala ya archivó sus ${MAX_ROUNDS_PER_ROOM} rondas. Terminá la partida y descargá el ranking.`);
 		}
 		try {
-			await writeUpdate(buildRoundArchiveUpdate({ roomId, index, round, receipts }));
+			await writeUpdate(buildRoundArchiveUpdate({ roomId, index, round, receipts, reveal: reveal ?? undefined }));
 		} catch (error) {
 			if (!isPermissionDenied(error)) throw toLiveError(error, LIVE_ERROR.unavailable, "No se pudo archivar la ronda.");
 			throw new LiveError(LIVE_ERROR.roundStillOpen, "La ronda sigue en curso o ya fue archivada. Comprobá el estado antes de reintentar.", { cause: error });
@@ -736,6 +760,12 @@ export async function createLiveClient(options = {}) {
 	function subscribeRound(roomId, onValue, onError) {
 		requireSession();
 		return subscribePath(roundPublicPath(roomId), onValue, onError);
+	}
+
+	/** Solución revelada de la ronda viva: la leen el anfitrión, los jugadores y la pantalla. */
+	function subscribeRoundReveal(roomId, onValue, onError) {
+		requireSession();
+		return subscribePath(roundRevealPath(roomId), onValue, onError);
 	}
 
 	/**
@@ -1017,7 +1047,9 @@ export async function createLiveClient(options = {}) {
 		archiveRound,
 		advanceRound,
 		submitAnswer,
+		revealSolution,
 		subscribeRound,
+		subscribeRoundReveal,
 		subscribeRoundArchives,
 		subscribeServerOffset,
 		subscribeOwnReceipt,

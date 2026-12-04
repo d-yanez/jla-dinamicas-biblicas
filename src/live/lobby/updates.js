@@ -6,6 +6,7 @@
 
 import { validateAlias, validateAvatar, validateTitle } from "./alias.js";
 import { validateCode } from "./alias.js";
+import { answerCells } from "../round/model.js";
 import { isConnectionId, isRoundIndex, isRoomId, isSeat, isUid, isViewerSlot } from "./paths.js";
 import {
 	BAN_FIELDS,
@@ -34,9 +35,11 @@ import {
 	roomPath,
 	roundArchivePath,
 	roundArchiveReceiptPath,
+	roundArchiveRevealPath,
 	roundPath,
 	roundPrivatePath,
 	roundPublicPath,
+	roundRevealPath,
 	seatPath,
 	usedWordPath,
 	viewerPath,
@@ -269,12 +272,26 @@ export function buildRoundCloseUpdate({ roomId }) {
 }
 
 /**
+ * Solución revelada (S15): la ubicación de la palabra que acaba de terminar y la marca del
+ * servidor. El servidor exige que la ronda ya terminó y que el valor sea exactamente la
+ * solución privada de esa ronda, así que este payload no puede publicar otra cosa.
+ */
+export function buildRevealUpdate({ roomId, answerKey }) {
+	requireRoomId(roomId);
+	if (!Array.isArray(answerCells(answerKey))) throw new TypeError("Falta la ubicación de la palabra para revelar.");
+	return {
+		[roundRevealPath(roomId, "answer")]: answerKey,
+		[roundRevealPath(roomId, "at")]: SERVER_TIMESTAMP,
+	};
+}
+
+/**
  * Archivo de la ronda que terminó: copia exacta de lo que el servidor ya validó
  * (palabra, tiempos y marcas de recepción) y borrado de la ronda viva en una sola escritura.
  * El servidor compara cada copia con su original y exige que la ronda desaparezca, así que
  * no se puede inventar un comprobante ni archivar dos veces la misma ronda.
  */
-export function buildRoundArchiveUpdate({ roomId, index, round, receipts }) {
+export function buildRoundArchiveUpdate({ roomId, index, round, receipts, reveal }) {
 	requireRoomId(roomId);
 	if (!isRoundIndex(index)) throw new TypeError("El índice de la ronda archivada debe estar entre 0 y 9.");
 	if (!round || typeof round.target !== "string" || !Number.isSafeInteger(round.openedAt) || !Number.isSafeInteger(round.durationMs)) {
@@ -288,6 +305,14 @@ export function buildRoundArchiveUpdate({ roomId, index, round, receipts }) {
 		[`${base}/durationMs`]: round.durationMs,
 		[roundPath(roomId)]: null,
 	};
+	// La revelación viaja en la misma escritura que el archivo: la ronda viva desaparece
+	// entera y la palabra revelada sigue visible entre rondas (S15).
+	if (reveal) {
+		if (!Array.isArray(answerCells(reveal.answer))) throw new TypeError("La revelación archivada no tiene la ubicación de la palabra.");
+		if (!Number.isSafeInteger(reveal.at)) throw new TypeError("La revelación archivada no tiene la marca del servidor.");
+		update[roundArchiveRevealPath(roomId, index, "answer")] = reveal.answer;
+		update[roundArchiveRevealPath(roomId, index, "at")] = reveal.at;
+	}
 	for (const [uid, receipt] of Object.entries(receipts ?? {})) {
 		if (!isUid(uid)) throw new TypeError("El comprobante archivado tiene un jugador inválido.");
 		const receivedAt = receipt?.receivedAt;
