@@ -113,3 +113,23 @@ test("Live serializa códigos y modo sin alterar las rutas anteriores", () => {
 	assert.deepEqual(parseRoute(toHash(disabled)), disabled);
 	assert.equal(toHash({ name: "livePlayer", params: { code: "<bad>", mode: "emulator" } }), "#/");
 });
+
+test("el botón de crear sala elige el emulador sólo en loopback y el sitio publicado en otro host", async () => {
+	const { liveAdminLaunchRoute } = await import("../src/core/router.js");
+	for (const hostname of ["localhost", "127.0.0.1", "::1", "[::1]"]) {
+		const route = liveAdminLaunchRoute(hostname);
+		assert.deepEqual(route, { name: "liveAdmin", params: { code: "", mode: "emulator" } }, hostname);
+		assert.equal(toHash(route), "#/juego/sopa/admin?modo=emulador", hostname);
+	}
+	for (const hostname of ["d-yanez.github.io", "192.168.1.20", "example.com", "", undefined]) {
+		const route = liveAdminLaunchRoute(hostname);
+		assert.deepEqual(route, { name: "liveAdmin", params: { code: "", mode: "disabled" } }, String(hostname));
+		assert.equal(toHash(route).includes("modo=emulador"), false, String(hostname));
+	}
+});
+
+test("fuera de loopback el botón abre el lobby del anfitrión sin modo emulador", async () => {
+	const { liveAdminLaunchRoute } = await import("../src/core/router.js");
+	assert.equal(toHash(liveAdminLaunchRoute("d-yanez.github.io")), "#/juego/sopa/admin");
+	assert.deepEqual(parseRoute(toHash(liveAdminLaunchRoute("d-yanez.github.io"))), { name: "liveAdmin", params: { code: "", mode: "disabled" } });
+});

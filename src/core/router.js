@@ -66,6 +66,17 @@ export function parseRoute(hash) {
 	return { name: "notFound", params: { raw } };
 }
 
+const LOOPBACK_HOSTS = Object.freeze(["localhost", "127.0.0.1", "::1", "[::1]"]);
+
+/**
+ * Route the configurator's "create room" button opens. Only a loopback page asks for the
+ * emulator; any other host leaves the mode unset so the lobby resolves the published site.
+ */
+export function liveAdminLaunchRoute(hostname) {
+	const loopback = typeof hostname === "string" && LOOPBACK_HOSTS.includes(hostname.toLowerCase());
+	return { name: "liveAdmin", params: { code: "", mode: loopback ? "emulator" : "disabled" } };
+}
+
 /** Serializes a route back to its canonical hash. */
 export function toHash(route) {
 	if (!route || route.name === "home") return "#/";
